@@ -1,4 +1,4 @@
-[English](README.md) | [Русский](docs/README.ru.md) | [Українська](docs/README.uk.md) | [Deutsch](docs/README.de.md) | [Français](docs/README.fr.md) | [Español](docs/README.es.md) | [中文](docs/README.zh.md)
+[English](README.md) | [Русский](docs/README.ru.md) | [Deutsch](docs/README.de.md) | [Français](docs/README.fr.md) | [Español](docs/README.es.md) | [中文](docs/README.zh.md)
 
 # Slovotok (`Словоток`)
 
