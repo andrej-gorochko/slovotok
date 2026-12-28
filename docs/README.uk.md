@@ -10,6 +10,11 @@
 - Останній реліз (`slovotok.exe`, `slovotok-linux-x86_64.tar.gz`, `SHA256SUMS.txt`, ліцензії): https://github.com/andrej-gorochko/slovotok/releases/latest
 - Історія змін: [CHANGELOG.md](../CHANGELOG.md)
 
+<p align="center">
+  <img src="assets/screenshot-ru.png" alt="Налаштування Словоток — вкладка Диктування" width="49%" />
+  <img src="assets/screenshot-languages.png" alt="Налаштування Словоток — вкладка Мови (75 мов)" width="49%" />
+</p>
+
 ## Можливості
 
 1. **Глобальне голосове введення в будь-яке вікно** — режими **Гібрид**, **Утримання (Push-to-Talk)** і **Перемикання (Toggle / Hands-Free)**.

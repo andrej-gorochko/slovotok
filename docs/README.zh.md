@@ -10,6 +10,11 @@
 - 最新版本（`slovotok.exe`、`slovotok-linux-x86_64.tar.gz`、`SHA256SUMS.txt`、许可证）：https://github.com/andrej-gorochko/slovotok/releases/latest
 - 更新日志：[CHANGELOG.md](../CHANGELOG.md)
 
+<p align="center">
+  <img src="assets/screenshot-en.png" alt="Slovotok 设置 — 听写标签页" width="49%" />
+  <img src="assets/screenshot-languages.png" alt="Slovotok 设置 — 语言标签页（75 种语言）" width="49%" />
+</p>
+
 ## 功能特性
 
 1. **任意窗口全局语音听写** — 支持**混合（Hybrid）**、**按住说话（Push-to-Talk）**和**切换（Toggle / 免提）**三种模式。

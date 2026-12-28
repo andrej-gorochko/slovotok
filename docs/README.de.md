@@ -10,6 +10,11 @@ Fork von [sefga/dictor-tinyasr](https://github.com/sefga/dictor-tinyasr) (`v0.3.
 - Aktuelles Release (`slovotok.exe`, `slovotok-linux-x86_64.tar.gz`, `SHA256SUMS.txt`, Lizenzen): https://github.com/andrej-gorochko/slovotok/releases/latest
 - Änderungsprotokoll: [CHANGELOG.md](../CHANGELOG.md)
 
+<p align="center">
+  <img src="assets/screenshot-en.png" alt="Slovotok Einstellungen — Tab Diktat" width="49%" />
+  <img src="assets/screenshot-languages.png" alt="Slovotok Einstellungen — Tab Sprachen (75 Sprachen)" width="49%" />
+</p>
+
 ## Funktionen
 
 1. **Globales Sprachdiktat in jedes Fenster** — Modi **Hybrid**, **Push-to-Talk** und **Umschalten (Toggle / Hands-Free)**.
