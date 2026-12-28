@@ -46,7 +46,10 @@ use super::canvas::{
 };
 use crate::asr::catalog::{lang_badge, lang_label_with_code};
 use crate::asr::worker::FileTranscriptionResult;
-use crate::i18n::{UiLanguage, fmt_imp_done, tr};
+use crate::i18n::{
+    UiLanguage, fmt_imp_dialog_error, fmt_imp_done, fmt_imp_file_exists, fmt_imp_need_ext,
+    fmt_imp_save_failed, tr,
+};
 use crate::storage::config::LanguagePreference;
 use crate::ui::theme::{ImportLayoutMetrics, ThemePalette};
 
@@ -423,7 +426,8 @@ impl ImportWindow {
     }
 
     pub fn choose(&self) -> Result<Option<PathBuf>, String> {
-        file_dialog(self.hwnd, SaveKind::Open)
+        let ui_lang = self.state.borrow().ui_lang;
+        file_dialog(self.hwnd, SaveKind::Open, ui_lang)
     }
 
     pub fn copy(&self) -> Result<(), String> {
@@ -435,26 +439,32 @@ impl ImportWindow {
     }
 
     pub fn save_txt(&self) -> Result<bool, String> {
-        let text = self.state.borrow().text.clone();
+        let (text, ui_lang) = {
+            let st = self.state.borrow();
+            (st.text.clone(), st.ui_lang)
+        };
         if text.is_empty() {
             return Ok(false);
         }
-        let Some(path) = file_dialog(self.hwnd, SaveKind::Txt)? else {
+        let Some(path) = file_dialog(self.hwnd, SaveKind::Txt, ui_lang)? else {
             return Ok(false);
         };
-        save_with_ext(&path, &text, "txt")?;
+        save_with_ext(&path, &text, "txt", ui_lang)?;
         Ok(true)
     }
 
     pub fn save_srt(&self) -> Result<bool, String> {
-        let srt = self.state.borrow().srt.clone();
+        let (srt, ui_lang) = {
+            let st = self.state.borrow();
+            (st.srt.clone(), st.ui_lang)
+        };
         if srt.is_empty() {
             return Ok(false);
         }
-        let Some(path) = file_dialog(self.hwnd, SaveKind::Srt)? else {
+        let Some(path) = file_dialog(self.hwnd, SaveKind::Srt, ui_lang)? else {
             return Ok(false);
         };
-        save_with_ext(&path, &srt, "srt")?;
+        save_with_ext(&path, &srt, "srt", ui_lang)?;
         Ok(true)
     }
 }
@@ -783,31 +793,48 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn file_dialog(hwnd: HWND, kind: SaveKind) -> Result<Option<PathBuf>, String> {
+fn wide_filter(pairs: &[(&str, &str)]) -> Vec<u16> {
+    let mut out = Vec::new();
+    for (label, pattern) in pairs {
+        out.extend(label.encode_utf16());
+        out.push(0);
+        out.extend(pattern.encode_utf16());
+        out.push(0);
+    }
+    out.push(0);
+    out
+}
+
+fn file_dialog(hwnd: HWND, kind: SaveKind, ui_lang: UiLanguage) -> Result<Option<PathBuf>, String> {
     let mut buffer = vec![0u16; 32768];
-    let (filter, default_ext, save) = match kind {
+    let s = tr(ui_lang);
+    let (filter_buf, default_ext, save) = match kind {
         SaveKind::Open => (
-            w!(
-                "Аудиофайлы\0*.wav;*.wave;*.mp3;*.m4a;*.mp4;*.aac;*.adts;*.opus;*.ogg;*.oga;*.flac;*.aif;*.aiff;*.aifc;*.caf;*.webm;*.mkv\0Все файлы\0*.*\0"
-            ),
+            wide_filter(&[
+                (
+                    s.imp_filter_audio,
+                    "*.wav;*.wave;*.mp3;*.m4a;*.mp4;*.aac;*.adts;*.opus;*.ogg;*.oga;*.flac;*.aif;*.aiff;*.aifc;*.caf;*.webm;*.mkv",
+                ),
+                (s.imp_filter_all, "*.*"),
+            ]),
             PCWSTR::null(),
             false,
         ),
         SaveKind::Txt => {
-            let initial = wide("Расшифровка.txt");
+            let initial = wide(s.imp_default_txt_name);
             buffer[..initial.len()].copy_from_slice(&initial);
-            (w!("Текст (*.txt)\0*.txt\0"), w!("txt"), true)
+            (wide_filter(&[(s.imp_filter_txt, "*.txt")]), w!("txt"), true)
         }
         SaveKind::Srt => {
-            let initial = wide("Субтитры.srt");
+            let initial = wide(s.imp_default_srt_name);
             buffer[..initial.len()].copy_from_slice(&initial);
-            (w!("Субтитры (*.srt)\0*.srt\0"), w!("srt"), true)
+            (wide_filter(&[(s.imp_filter_srt, "*.srt")]), w!("srt"), true)
         }
     };
     let mut dialog = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: hwnd,
-        lpstrFilter: filter,
+        lpstrFilter: PCWSTR(filter_buf.as_ptr()),
         lpstrFile: PWSTR(buffer.as_mut_ptr()),
         nMaxFile: buffer.len() as u32,
         lpstrDefExt: default_ext,
@@ -835,19 +862,16 @@ fn file_dialog(hwnd: HWND, kind: SaveKind) -> Result<Option<PathBuf>, String> {
     if error.0 == 0 {
         Ok(None)
     } else {
-        Err(format!(
-            "Диалог выбора файла завершился с ошибкой {}.",
-            error.0
-        ))
+        Err(fmt_imp_dialog_error(ui_lang, error.0))
     }
 }
 
-fn save_with_ext(path: &Path, text: &str, ext: &str) -> Result<(), String> {
+fn save_with_ext(path: &Path, text: &str, ext: &str, ui_lang: UiLanguage) -> Result<(), String> {
     if !path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case(ext))
     {
-        return Err(format!("Для результата выберите имя с расширением .{ext}."));
+        return Err(fmt_imp_need_ext(ui_lang, ext));
     }
     let mut file = OpenOptions::new()
         .write(true)
@@ -855,17 +879,17 @@ fn save_with_ext(path: &Path, text: &str, ext: &str) -> Result<(), String> {
         .open(path)
         .map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
-                format!("Файл уже существует. Выберите другое имя для .{ext}.")
+                fmt_imp_file_exists(ui_lang, ext)
             } else {
-                format!("Не удалось создать .{ext}: {error}")
+                fmt_imp_save_failed(ui_lang, ext, &error.to_string())
             }
         })?;
     file.write_all(text.as_bytes())
         .and_then(|()| file.sync_all())
-        .map_err(|error| format!("Не удалось записать .{ext}: {error}"))
+        .map_err(|error| fmt_imp_save_failed(ui_lang, ext, &error.to_string()))
 }
 
-pub(super) fn dropped_file(wparam: WPARAM) -> Result<PathBuf, String> {
+pub(super) fn dropped_file_for(wparam: WPARAM, ui_lang: UiLanguage) -> Result<PathBuf, String> {
     let drop = HDROP(wparam.0 as *mut _);
     unsafe {
         let count = DragQueryFileW(drop, u32::MAX, None);
@@ -878,8 +902,13 @@ pub(super) fn dropped_file(wparam: WPARAM) -> Result<PathBuf, String> {
             None
         };
         DragFinish(drop);
-        path.ok_or_else(|| "Перетащите один аудиофайл.".into())
+        path.ok_or_else(|| tr(ui_lang).imp_drop_single_error.into())
     }
+}
+
+#[cfg(test)]
+pub(super) fn dropped_file(wparam: WPARAM) -> Result<PathBuf, String> {
+    dropped_file_for(wparam, UiLanguage::Auto)
 }
 
 fn dip_coords(lparam: LPARAM, dpi: u32) -> (f32, f32) {
@@ -1159,8 +1188,12 @@ unsafe extern "system" fn window_proc(
             }
             WM_DROPFILES => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<ImportState>;
-                if let Some(rc) = ptr.as_ref() {
-                    let _ = rc.borrow().actions.send(ImportAction::Drop(dropped_file(wparam)));
+                if let Some(rc) = ptr.as_ref()
+                    && let Ok(st) = rc.try_borrow()
+                {
+                    let _ = st
+                        .actions
+                        .send(ImportAction::Drop(dropped_file_for(wparam, st.ui_lang)));
                 }
                 LRESULT(0)
             }
@@ -1269,10 +1302,16 @@ mod tests {
     fn save_txt_and_srt_preserve_existing_files() {
         let txt = std::env::temp_dir().join(format!("slovotok-utf8-{}.txt", std::process::id()));
         let srt = std::env::temp_dir().join(format!("slovotok-utf8-{}.srt", std::process::id()));
-        save_with_ext(&txt, "Привет, мир!", "txt").unwrap();
-        assert!(save_with_ext(&txt, "replacement", "txt").is_err());
+        save_with_ext(&txt, "Привет, мир!", "txt", UiLanguage::Ru).unwrap();
+        assert!(save_with_ext(&txt, "replacement", "txt", UiLanguage::Ru).is_err());
         assert_eq!(std::fs::read_to_string(&txt).unwrap(), "Привет, мир!");
-        save_with_ext(&srt, "1\n00:00:00,000 --> 00:00:01,000\nПривет\n", "srt").unwrap();
+        save_with_ext(
+            &srt,
+            "1\n00:00:00,000 --> 00:00:01,000\nПривет\n",
+            "srt",
+            UiLanguage::Ru,
+        )
+        .unwrap();
         let _ = std::fs::remove_file(txt);
         let _ = std::fs::remove_file(srt);
     }

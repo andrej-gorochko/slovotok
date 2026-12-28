@@ -445,7 +445,7 @@ impl ImportWindow {
         let s = tr(ui_lang);
 
         let filter = FileFilter::new();
-        filter.set_name(Some("Audio"));
+        filter.set_name(Some(s.imp_filter_audio));
         for pat in [
             "*.wav", "*.wave", "*.mp3", "*.m4a", "*.mp4", "*.aac", "*.adts", "*.opus", "*.ogg",
             "*.oga", "*.flac", "*.aif", "*.aiff", "*.aifc", "*.caf", "*.webm", "*.mkv",
@@ -453,7 +453,7 @@ impl ImportWindow {
             filter.add_pattern(pat);
         }
         let all_filter = FileFilter::new();
-        all_filter.set_name(Some("*"));
+        all_filter.set_name(Some(s.imp_filter_all));
         all_filter.add_pattern("*");
 
         let filters = gio::ListStore::new::<FileFilter>();
@@ -493,7 +493,15 @@ impl ImportWindow {
         if text.is_empty() {
             return Ok(false);
         }
-        self.open_save_dialog(text, "txt", "transcript.txt", tr(ui_lang).imp_save_txt, tr(ui_lang).imp_saved_txt);
+        let s = tr(ui_lang);
+        self.open_save_dialog(
+            text,
+            "txt",
+            s.imp_default_txt_name,
+            s.imp_filter_txt,
+            s.imp_save_txt,
+            s.imp_saved_txt,
+        );
         Ok(false)
     }
 
@@ -505,7 +513,15 @@ impl ImportWindow {
         if srt.is_empty() {
             return Ok(false);
         }
-        self.open_save_dialog(srt, "srt", "subtitles.srt", tr(ui_lang).imp_save_srt, tr(ui_lang).imp_saved_srt);
+        let s = tr(ui_lang);
+        self.open_save_dialog(
+            srt,
+            "srt",
+            s.imp_default_srt_name,
+            s.imp_filter_srt,
+            s.imp_save_srt,
+            s.imp_saved_srt,
+        );
         Ok(false)
     }
 
@@ -514,11 +530,12 @@ impl ImportWindow {
         contents: String,
         ext: &'static str,
         initial_name: &str,
+        filter_name: &str,
         title: &str,
         saved_msg: &'static str,
     ) {
         let filter = FileFilter::new();
-        filter.set_name(Some(ext));
+        filter.set_name(Some(filter_name));
         filter.add_pattern(&format!("*.{ext}"));
         let filters = gio::ListStore::new::<FileFilter>();
         filters.append(&filter);

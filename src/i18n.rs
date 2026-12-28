@@ -113,9 +113,32 @@ impl UiLanguage {
             Self::Zh => "中文",
         }
     }
+
+    pub fn pill_label(self) -> String {
+        match self {
+            Self::Auto => {
+                let resolved = detect_os_language();
+                let s = strings(resolved);
+                format!("{} ({})", s.lang_auto_word, resolved.short_code())
+            }
+            other => other.short_label().to_string(),
+        }
+    }
 }
 
 impl ResolvedUiLanguage {
+    pub fn short_code(self) -> &'static str {
+        match self {
+            Self::Ru => "RU",
+            Self::En => "EN",
+            Self::Uk => "UK",
+            Self::De => "DE",
+            Self::Fr => "FR",
+            Self::Es => "ES",
+            Self::Zh => "ZH",
+        }
+    }
+
     pub fn native_name(self) -> &'static str {
         match self {
             Self::Ru => "Русский",
@@ -288,6 +311,13 @@ pub struct UiStrings {
     pub imp_saved_txt: &'static str,
     pub imp_saved_srt: &'static str,
     pub imp_busy: &'static str,
+    pub imp_filter_audio: &'static str,
+    pub imp_filter_all: &'static str,
+    pub imp_filter_txt: &'static str,
+    pub imp_filter_srt: &'static str,
+    pub imp_default_txt_name: &'static str,
+    pub imp_default_srt_name: &'static str,
+    pub imp_drop_single_error: &'static str,
 
     // Notices / Errors
     pub notice_draft_recovered: &'static str,
@@ -424,6 +454,13 @@ static RU: UiStrings = UiStrings {
     imp_saved_txt: "Текст сохранён в TXT.",
     imp_saved_srt: "Субтитры сохранены в SRT.",
     imp_busy: "Файл уже обрабатывается. Дождитесь результата или отмените распознавание.",
+    imp_filter_audio: "Аудиофайлы",
+    imp_filter_all: "Все файлы",
+    imp_filter_txt: "Текст (*.txt)",
+    imp_filter_srt: "Субтитры (*.srt)",
+    imp_default_txt_name: "Расшифровка.txt",
+    imp_default_srt_name: "Субтитры.srt",
+    imp_drop_single_error: "Перетащите один аудиофайл.",
 
     notice_draft_recovered: "Черновик восстановлен в истории.",
     notice_hands_free_limit: "15 минут записи сохранены.",
@@ -559,6 +596,13 @@ static EN: UiStrings = UiStrings {
     imp_saved_txt: "Text saved to TXT.",
     imp_saved_srt: "Subtitles saved to SRT.",
     imp_busy: "A file is already being processed. Wait for completion or cancel.",
+    imp_filter_audio: "Audio files",
+    imp_filter_all: "All files",
+    imp_filter_txt: "Text (*.txt)",
+    imp_filter_srt: "Subtitles (*.srt)",
+    imp_default_txt_name: "transcript.txt",
+    imp_default_srt_name: "subtitles.srt",
+    imp_drop_single_error: "Drop a single audio file.",
 
     notice_draft_recovered: "Draft recovered into history.",
     notice_hands_free_limit: "15-minute recording limit reached and saved.",
@@ -694,6 +738,13 @@ static UK: UiStrings = UiStrings {
     imp_saved_txt: "Текст збережено у TXT.",
     imp_saved_srt: "Субтитри збережено в SRT.",
     imp_busy: "Файл уже обробляється. Дочекайтеся результату або скасуйте розпізнавання.",
+    imp_filter_audio: "Аудіофайли",
+    imp_filter_all: "Усі файли",
+    imp_filter_txt: "Текст (*.txt)",
+    imp_filter_srt: "Субтитри (*.srt)",
+    imp_default_txt_name: "Розшифровка.txt",
+    imp_default_srt_name: "Субтитри.srt",
+    imp_drop_single_error: "Перетягніть один аудіофайл.",
 
     notice_draft_recovered: "Чернетку відновлено в історії.",
     notice_hands_free_limit: "15 хвилин запису збережено.",
@@ -829,6 +880,13 @@ static DE: UiStrings = UiStrings {
     imp_saved_txt: "Text als TXT gespeichert.",
     imp_saved_srt: "Untertitel als SRT gespeichert.",
     imp_busy: "Eine Datei wird bereits verarbeitet. Bitte warten oder abbrechen.",
+    imp_filter_audio: "Audiodateien",
+    imp_filter_all: "Alle Dateien",
+    imp_filter_txt: "Text (*.txt)",
+    imp_filter_srt: "Untertitel (*.srt)",
+    imp_default_txt_name: "Transkript.txt",
+    imp_default_srt_name: "Untertitel.srt",
+    imp_drop_single_error: "Bitte eine einzelne Audiodatei ablegen.",
 
     notice_draft_recovered: "Entwurf im Verlauf wiederhergestellt.",
     notice_hands_free_limit: "15-Minuten-Limit erreicht und gespeichert.",
@@ -964,6 +1022,13 @@ static FR: UiStrings = UiStrings {
     imp_saved_txt: "Texte enregistré en TXT.",
     imp_saved_srt: "Sous-titres enregistrés en SRT.",
     imp_busy: "Un fichier est déjà en cours de traitement. Patientez ou annulez.",
+    imp_filter_audio: "Fichiers audio",
+    imp_filter_all: "Tous les fichiers",
+    imp_filter_txt: "Texte (*.txt)",
+    imp_filter_srt: "Sous-titres (*.srt)",
+    imp_default_txt_name: "Transcription.txt",
+    imp_default_srt_name: "Sous-titres.srt",
+    imp_drop_single_error: "Déposez un seul fichier audio.",
 
     notice_draft_recovered: "Brouillon récupéré dans l'historique.",
     notice_hands_free_limit: "Limite de 15 minutes atteinte et enregistrée.",
@@ -1099,6 +1164,13 @@ static ES: UiStrings = UiStrings {
     imp_saved_txt: "Texto guardado en TXT.",
     imp_saved_srt: "Subtítulos guardados en SRT.",
     imp_busy: "Ya se está procesando un archivo. Espera o cancela.",
+    imp_filter_audio: "Archivos de audio",
+    imp_filter_all: "Todos los archivos",
+    imp_filter_txt: "Texto (*.txt)",
+    imp_filter_srt: "Subtítulos (*.srt)",
+    imp_default_txt_name: "Transcripcion.txt",
+    imp_default_srt_name: "Subtitulos.srt",
+    imp_drop_single_error: "Arrastra un solo archivo de audio.",
 
     notice_draft_recovered: "Borrador recuperado en el historial.",
     notice_hands_free_limit: "Límite de 15 minutos alcanzado y guardado.",
@@ -1234,6 +1306,13 @@ static ZH: UiStrings = UiStrings {
     imp_saved_txt: "已保存为 TXT。",
     imp_saved_srt: "字幕已保存为 SRT。",
     imp_busy: "正在处理其他文件，请等待完成或取消。",
+    imp_filter_audio: "音频文件",
+    imp_filter_all: "所有文件",
+    imp_filter_txt: "文本 (*.txt)",
+    imp_filter_srt: "字幕 (*.srt)",
+    imp_default_txt_name: "转写文本.txt",
+    imp_default_srt_name: "字幕.srt",
+    imp_drop_single_error: "请拖放单个音频文件。",
 
     notice_draft_recovered: "草稿已恢复到历史记录。",
     notice_hands_free_limit: "已达到 15 分钟上限并保存录音。",
@@ -1456,6 +1535,54 @@ pub fn fmt_imp_done(lang: UiLanguage, badge: &str) -> String {
     }
 }
 
+pub fn fmt_imp_dialog_error(lang: UiLanguage, code: u32) -> String {
+    match lang.resolve() {
+        ResolvedUiLanguage::Ru => format!("Диалог выбора файла завершился с ошибкой {code}."),
+        ResolvedUiLanguage::En => format!("File dialog failed with error {code}."),
+        ResolvedUiLanguage::Uk => format!("Діалог вибору файлу завершився з помилкою {code}."),
+        ResolvedUiLanguage::De => format!("Dateidialog fehlgeschlagen (Fehler {code})."),
+        ResolvedUiLanguage::Fr => format!("Échec de la boîte de dialogue de fichier ({code})."),
+        ResolvedUiLanguage::Es => format!("El diálogo de archivos falló con error {code}."),
+        ResolvedUiLanguage::Zh => format!("文件对话框出错（错误代码 {code}）。"),
+    }
+}
+
+pub fn fmt_imp_need_ext(lang: UiLanguage, ext: &str) -> String {
+    match lang.resolve() {
+        ResolvedUiLanguage::Ru => format!("Для результата выберите имя с расширением .{ext}."),
+        ResolvedUiLanguage::En => format!("Choose a file name ending with .{ext}."),
+        ResolvedUiLanguage::Uk => format!("Для результату виберіть ім'я з розширенням .{ext}."),
+        ResolvedUiLanguage::De => format!("Bitte einen Dateinamen mit der Endung .{ext} wählen."),
+        ResolvedUiLanguage::Fr => format!("Choisissez un nom de fichier se terminant par .{ext}."),
+        ResolvedUiLanguage::Es => format!("Elige un nombre de archivo con extensión .{ext}."),
+        ResolvedUiLanguage::Zh => format!("请选择以 .{ext} 结尾的文件名。"),
+    }
+}
+
+pub fn fmt_imp_file_exists(lang: UiLanguage, ext: &str) -> String {
+    match lang.resolve() {
+        ResolvedUiLanguage::Ru => format!("Файл уже существует. Выберите другое имя для .{ext}."),
+        ResolvedUiLanguage::En => format!("File already exists. Choose another .{ext} file name."),
+        ResolvedUiLanguage::Uk => format!("Файл уже існує. Виберіть інше ім'я для .{ext}."),
+        ResolvedUiLanguage::De => format!("Datei existiert bereits. Bitte anderen Namen für .{ext} wählen."),
+        ResolvedUiLanguage::Fr => format!("Le fichier existe déjà. Choisissez un autre nom .{ext}."),
+        ResolvedUiLanguage::Es => format!("El archivo ya existe. Elige otro nombre .{ext}."),
+        ResolvedUiLanguage::Zh => format!("文件已存在，请换一个 .{ext} 文件名。"),
+    }
+}
+
+pub fn fmt_imp_save_failed(lang: UiLanguage, ext: &str, err: &str) -> String {
+    match lang.resolve() {
+        ResolvedUiLanguage::Ru => format!("Не удалось сохранить .{ext}: {err}"),
+        ResolvedUiLanguage::En => format!("Failed to save .{ext}: {err}"),
+        ResolvedUiLanguage::Uk => format!("Не вдалося зберегти .{ext}: {err}"),
+        ResolvedUiLanguage::De => format!(".{ext} konnte nicht gespeichert werden: {err}"),
+        ResolvedUiLanguage::Fr => format!("Impossible d'enregistrer .{ext} : {err}"),
+        ResolvedUiLanguage::Es => format!("No se pudo guardar .{ext}: {err}"),
+        ResolvedUiLanguage::Zh => format!("无法保存 .{ext}：{err}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1581,6 +1708,13 @@ mod tests {
                 s.imp_saved_txt,
                 s.imp_saved_srt,
                 s.imp_busy,
+                s.imp_filter_audio,
+                s.imp_filter_all,
+                s.imp_filter_txt,
+                s.imp_filter_srt,
+                s.imp_default_txt_name,
+                s.imp_default_srt_name,
+                s.imp_drop_single_error,
                 s.notice_draft_recovered,
                 s.notice_hands_free_limit,
                 s.notice_recording_recovered,
@@ -1605,6 +1739,7 @@ mod tests {
         for lang in UiLanguage::all() {
             assert!(!lang.menu_label().is_empty());
             assert!(!lang.short_label().is_empty());
+            assert!(!lang.pill_label().is_empty());
         }
     }
 
@@ -1640,6 +1775,10 @@ mod tests {
             assert!(fmt_history_count(lang, 7).contains('7'));
             assert!(fmt_imp_recognizing(lang, "a.wav").contains("a.wav"));
             assert!(fmt_imp_done(lang, "RU").contains("RU"));
+            assert!(fmt_imp_dialog_error(lang, 12345).contains("12345"));
+            assert!(fmt_imp_need_ext(lang, "srt").contains(".srt"));
+            assert!(fmt_imp_file_exists(lang, "txt").contains(".txt"));
+            assert!(fmt_imp_save_failed(lang, "txt", "disk full").contains("disk full"));
         }
     }
 }

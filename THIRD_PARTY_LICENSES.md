@@ -1,6 +1,6 @@
 # Third-Party Licenses & Dependency Inventory
 
-This document lists third-party models, vendored source code, and locked Rust crates included in or linked by **Slovotok / Словоток (`slovotok` v1.1.0, Windows & Linux)** alongside the project license (**[GNU GPL v3.0](LICENSE)**).
+This document lists third-party models, vendored source code, and locked Rust crates included in or linked by **Slovotok / Словоток (`slovotok` v1.1.1, Windows & Linux)** alongside the project license (**[GNU GPL v3.0](LICENSE)**).
 
 ## 1. Models & Core Audio/ML/UI Components
 
@@ -79,7 +79,7 @@ This document lists third-party models, vendored source code, and locked Rust cr
 
 ### GPL-3.0-or-later (2)
 
-- `slovotok 1.1.0` — https://github.com/andrej-gorochko/slovotok (fork of `tinyasr-desktop` / https://github.com/sefga/dictor-tinyasr)
+- `slovotok 1.1.1` — https://github.com/andrej-gorochko/slovotok (fork of `tinyasr-desktop` / https://github.com/sefga/dictor-tinyasr)
 - `tinyasr 0.1.0` — https://github.com/dkaraush/tinyasr
 
 ### MIT (50)

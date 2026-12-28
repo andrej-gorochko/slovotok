@@ -202,7 +202,7 @@ struct SettingsState {
 }
 
 fn ui_lang_pill_rect() -> RectF {
-    RectF::xywh(WIN_W - PAD_X - 150.0, 14.0, 150.0, 28.0)
+    RectF::xywh(WIN_W - PAD_X - 156.0, 22.0, 156.0, 26.0)
 }
 
 fn tab_bar_rect() -> RectF {
@@ -1467,19 +1467,26 @@ fn paint_settings(st: &mut SettingsState) {
             rt,
             s.app_name,
             &res.fmt_title,
-            RectF::xywh(PAD_X + 44.0, 10.0, 360.0, 20.0),
+            RectF::xywh(PAD_X + 44.0, 10.0, 356.0, 20.0),
             p.text_primary,
         );
         draw_text(
             rt,
             s.settings_subtitle,
             &res.fmt_caption,
-            RectF::xywh(PAD_X + 44.0, 30.0, 366.0, 16.0),
+            RectF::xywh(PAD_X + 44.0, 30.0, 356.0, 16.0),
             p.text_secondary,
         );
 
         // Компактный переключатель языка интерфейса в шапке
         let pill = ui_lang_pill_rect();
+        draw_text(
+            rt,
+            s.lbl_ui_lang,
+            &res.fmt_caption,
+            RectF::xywh(pill.left + 2.0, 6.0, pill.width(), 14.0),
+            p.text_secondary,
+        );
         let pill_hovered = st.hovered == Some(ControlId::UiLangDropdown);
         let pill_bg = if pill_hovered {
             p.subtle_hover_bg
@@ -1498,7 +1505,7 @@ fn paint_settings(st: &mut SettingsState) {
         }
         draw_text(
             rt,
-            st.config.ui_language.short_label(),
+            &st.config.ui_language.pill_label(),
             &res.fmt_body_trimmed,
             RectF {
                 left: pill.left + 12.0,
@@ -2402,7 +2409,7 @@ unsafe extern "system" fn settings_wnd_proc(
                     && let Ok(st) = rc.try_borrow()
                 {
                     let _ = st.action_tx.send(SettingsAction::DroppedAudio(
-                        super::import::dropped_file(wparam),
+                        super::import::dropped_file_for(wparam, st.config.ui_language),
                     ));
                 }
                 LRESULT(0)
@@ -2491,6 +2498,7 @@ mod tests {
 
         let dpi = unsafe { GetDpiForWindow(win.hwnd()).max(96) };
         let tabs = segmented_rects(tab_bar_rect(), 4);
+        assert!(ui_lang_pill_rect().bottom < tab_bar_rect().top);
 
         // Реальные Win32-клики по всем 4 вкладкам (включая «Словарь» -> WM_CTLCOLOREDIT)
         for tab_rect in [tabs[1], tabs[2], tabs[3], tabs[2]] {
