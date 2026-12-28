@@ -178,7 +178,7 @@ impl ImportState {
         }
     }
 
-    fn recreate_edit_brush(&mut self) {
+    fn recreate_edit_brush(&mut self) -> HWND {
         unsafe {
             if !self.edit_brush.0.is_null() {
                 let _ = DeleteObject(self.edit_brush.into());
@@ -186,36 +186,55 @@ impl ImportState {
             self.edit_brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(
                 self.palette.subtle_bg.to_colorref(),
             ));
-            if !self.edit.0.is_null() {
-                let _ = InvalidateRect(Some(self.edit), None, true);
-            }
         }
+        self.edit
     }
+}
 
-    fn position_edit(&self) {
-        if self.edit.0.is_null() {
+fn position_edit(state: &Rc<RefCell<ImportState>>) {
+    let Ok(st) = state.try_borrow() else {
+        return;
+    };
+    if st.edit.0.is_null() {
+        return;
+    }
+    let edit = st.edit;
+    let scale = st.dpi.max(96) as f32 / 96.0;
+    let r = st.layout.edit_inner;
+    drop(st);
+    unsafe {
+        let _ = SetWindowPos(
+            edit,
+            None,
+            (r.left * scale).round() as i32,
+            (r.top * scale).round() as i32,
+            (r.width() * scale).round() as i32,
+            (r.height() * scale).round() as i32,
+            SWP_NOZORDER,
+        );
+    }
+}
+
+fn refresh_theme(state: &Rc<RefCell<ImportState>>) {
+    let (hwnd, edit) = {
+        let Ok(mut st) = state.try_borrow_mut() else {
             return;
+        };
+        st.palette = ThemePalette::for_mode(detect_windows_theme());
+        let edit = st.recreate_edit_brush();
+        (st.hwnd, edit)
+    };
+    if !hwnd.0.is_null() {
+        let palette = state.try_borrow().map(|st| st.palette).ok();
+        if let Some(p) = palette {
+            apply_dwm_window_theme(hwnd, &p);
         }
-        let scale = self.dpi.max(96) as f32 / 96.0;
-        let r = self.layout.edit_inner;
         unsafe {
-            let _ = SetWindowPos(
-                self.edit,
-                None,
-                (r.left * scale).round() as i32,
-                (r.top * scale).round() as i32,
-                (r.width() * scale).round() as i32,
-                (r.height() * scale).round() as i32,
-                SWP_NOZORDER,
-            );
+            if !edit.0.is_null() {
+                let _ = InvalidateRect(Some(edit), None, true);
+            }
+            let _ = InvalidateRect(Some(hwnd), None, false);
         }
-    }
-
-    fn refresh_theme(&mut self) {
-        self.palette = ThemePalette::for_mode(detect_windows_theme());
-        apply_dwm_window_theme(self.hwnd, &self.palette);
-        self.recreate_edit_brush();
-        self.invalidate();
     }
 }
 
@@ -316,8 +335,8 @@ impl ImportWindow {
             if !st.busy {
                 st.language = language;
             }
-            st.refresh_theme();
         }
+        refresh_theme(&self.state);
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_SHOW);
             let _ = SetForegroundWindow(self.hwnd);
@@ -461,11 +480,17 @@ fn create_edit_font(dpi: u32) -> HFONT {
     }
 }
 
-fn show_lang_popup(st: &mut ImportState) {
-    if st.busy {
-        return;
-    }
-    unsafe {
+fn show_lang_popup(state: &Rc<RefCell<ImportState>>) {
+    let (hwnd, current_lang, langs) = {
+        let Ok(st) = state.try_borrow() else {
+            return;
+        };
+        if st.busy {
+            return;
+        }
+        (st.hwnd, st.language.clone(), st.installed_langs.clone())
+    };
+    let chosen = unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
@@ -473,7 +498,7 @@ fn show_lang_popup(st: &mut ImportState) {
         let _ = AppendMenuW(
             menu,
             MF_STRING
-                | if st.language.is_auto() {
+                | if current_lang.is_auto() {
                     MF_CHECKED
                 } else {
                     MF_UNCHECKED
@@ -482,9 +507,8 @@ fn show_lang_popup(st: &mut ImportState) {
             PCWSTR(auto_w.as_ptr()),
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        for (idx, (_, code)) in st.installed_langs.iter().enumerate() {
-            let checked = st
-                .language
+        for (idx, (_, code)) in langs.iter().enumerate() {
+            let checked = current_lang
                 .fixed_lang()
                 .is_some_and(|f| f.eq_ignore_ascii_case(code));
             let label = wide(&lang_label_with_code(code));
@@ -497,26 +521,31 @@ fn show_lang_popup(st: &mut ImportState) {
         }
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
-        let _ = SetForegroundWindow(st.hwnd);
+        let _ = SetForegroundWindow(hwnd);
         let cmd = TrackPopupMenu(
             menu,
             TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD,
             pt.x,
             pt.y,
             Some(0),
-            st.hwnd,
+            hwnd,
             None,
         );
         let _ = DestroyMenu(menu);
-        let chosen = cmd.0 as usize;
-        if chosen == 1 {
+        cmd.0 as usize
+    };
+    if chosen == 1 {
+        if let Ok(mut st) = state.try_borrow_mut() {
             st.language = LanguagePreference::Auto;
             st.invalidate();
-        } else if chosen >= 100 && chosen - 100 < st.installed_langs.len() {
-            let code = st.installed_langs[chosen - 100].1.clone();
-            st.language = LanguagePreference::Fixed(code);
-            st.invalidate();
         }
+    } else if chosen >= 100
+        && chosen - 100 < langs.len()
+        && let Ok(mut st) = state.try_borrow_mut()
+    {
+        let code = langs[chosen - 100].1.clone();
+        st.language = LanguagePreference::Fixed(code);
+        st.invalidate();
     }
 }
 
@@ -698,12 +727,18 @@ fn paint_import(st: &mut ImportState) {
     }
 }
 
-fn activate_import_control(st: &mut ImportState, id: ImportControlId) {
+fn activate_import_control(state: &Rc<RefCell<ImportState>>, id: ImportControlId) {
+    if id == ImportControlId::LangDropdown {
+        show_lang_popup(state);
+        return;
+    }
+    let Ok(st) = state.try_borrow() else {
+        return;
+    };
     match id {
         ImportControlId::ChooseBtn if !st.busy => {
             let _ = st.actions.send(ImportAction::Choose);
         }
-        ImportControlId::LangDropdown if !st.busy => show_lang_popup(st),
         ImportControlId::CancelBtn if st.busy => {
             let _ = st.actions.send(ImportAction::Cancel);
         }
@@ -880,17 +915,18 @@ unsafe extern "system" fn window_proc(
                 let state_rc = Rc::from_raw(state_ptr);
                 let state_clone = state_rc.clone();
                 let _ = Rc::into_raw(state_rc);
-                {
+                let palette = {
                     let mut st = state_clone.borrow_mut();
                     st.hwnd = hwnd;
                     st.dpi = dpi;
                     st.edit = edit;
                     st.edit_font = edit_font;
-                    st.recreate_edit_brush();
-                    st.position_edit();
-                    apply_dwm_window_theme(hwnd, &st.palette);
-                    DragAcceptFiles(hwnd, true);
-                }
+                    let _ = st.recreate_edit_brush();
+                    st.palette
+                };
+                position_edit(&state_clone);
+                apply_dwm_window_theme(hwnd, &palette);
+                DragAcceptFiles(hwnd, true);
 
                 let style =
                     WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
@@ -909,16 +945,19 @@ unsafe extern "system" fn window_proc(
                 let mut ps = PAINTSTRUCT::default();
                 let _ = BeginPaint(hwnd, &mut ps);
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<ImportState>;
-                if let Some(rc) = ptr.as_ref() {
-                    paint_import(&mut rc.borrow_mut());
+                if let Some(rc) = ptr.as_ref()
+                    && let Ok(mut st) = rc.try_borrow_mut()
+                {
+                    paint_import(&mut st);
                 }
                 let _ = EndPaint(hwnd, &ps);
                 LRESULT(0)
             }
             WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<ImportState>;
-                if let Some(rc) = ptr.as_ref() {
-                    let st = rc.borrow();
+                if let Some(rc) = ptr.as_ref()
+                    && let Ok(st) = rc.try_borrow()
+                {
                     let hdc = HDC(wparam.0 as *mut _);
                     let _ = SetBkColor(
                         hdc,
@@ -936,49 +975,61 @@ unsafe extern "system" fn window_proc(
             }
             WM_SIZE => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<ImportState>;
-                if let Some(rc) = ptr.as_ref() {
-                    let st = rc.borrow();
-                    let w = (lparam.0 & 0xFFFF) as u32;
-                    let h = ((lparam.0 >> 16) & 0xFFFF) as u32;
-                    if let Some(rt) = st.rt.as_ref()
-                        && w > 0
-                        && h > 0
-                    {
-                        let _ = rt.Resize(&D2D_SIZE_U {
-                            width: w,
-                            height: h,
-                        });
+                if !ptr.is_null() {
+                    let rc = Rc::from_raw(ptr);
+                    let clone = rc.clone();
+                    let _ = Rc::into_raw(rc);
+                    if let Ok(st) = clone.try_borrow() {
+                        let w = (lparam.0 & 0xFFFF) as u32;
+                        let h = ((lparam.0 >> 16) & 0xFFFF) as u32;
+                        if let Some(rt) = st.rt.as_ref()
+                            && w > 0
+                            && h > 0
+                        {
+                            let _ = rt.Resize(&D2D_SIZE_U {
+                                width: w,
+                                height: h,
+                            });
+                        }
+                        st.invalidate();
                     }
-                    st.position_edit();
-                    st.invalidate();
+                    position_edit(&clone);
                 }
                 LRESULT(0)
             }
             WM_DPICHANGED => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<ImportState>;
-                if let Some(rc) = ptr.as_ref() {
-                    let mut st = rc.borrow_mut();
-                    let new_dpi = (wparam.0 & 0xFFFF) as u32;
-                    st.dpi = new_dpi.max(96);
-                    if let Some(rt) = st.rt.as_ref() {
-                        rt.SetDpi(st.dpi as f32, st.dpi as f32);
+                if !ptr.is_null() {
+                    let rc = Rc::from_raw(ptr);
+                    let clone = rc.clone();
+                    let _ = Rc::into_raw(rc);
+                    if let Ok(mut st) = clone.try_borrow_mut() {
+                        let new_dpi = (wparam.0 & 0xFFFF) as u32;
+                        st.dpi = new_dpi.max(96);
+                        if let Some(rt) = st.rt.as_ref() {
+                            rt.SetDpi(st.dpi as f32, st.dpi as f32);
+                        }
+                        st.invalidate();
                     }
-                    st.position_edit();
-                    st.invalidate();
+                    position_edit(&clone);
                 }
                 LRESULT(0)
             }
             WM_SETTINGCHANGE => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<ImportState>;
-                if let Some(rc) = ptr.as_ref() {
-                    rc.borrow_mut().refresh_theme();
+                if !ptr.is_null() {
+                    let rc = Rc::from_raw(ptr);
+                    let clone = rc.clone();
+                    let _ = Rc::into_raw(rc);
+                    refresh_theme(&clone);
                 }
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<ImportState>;
-                if let Some(rc) = ptr.as_ref() {
-                    let mut st = rc.borrow_mut();
+                if let Some(rc) = ptr.as_ref()
+                    && let Ok(mut st) = rc.try_borrow_mut()
+                {
                     if !st.tracking_mouse {
                         request_mouse_leave(hwnd);
                         st.tracking_mouse = true;
@@ -994,8 +1045,9 @@ unsafe extern "system" fn window_proc(
             }
             WM_MOUSELEAVE => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<ImportState>;
-                if let Some(rc) = ptr.as_ref() {
-                    let mut st = rc.borrow_mut();
+                if let Some(rc) = ptr.as_ref()
+                    && let Ok(mut st) = rc.try_borrow_mut()
+                {
                     st.tracking_mouse = false;
                     if st.hovered.is_some() || st.pressed.is_some() {
                         st.hovered = None;
@@ -1007,8 +1059,9 @@ unsafe extern "system" fn window_proc(
             }
             WM_LBUTTONDOWN => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<ImportState>;
-                if let Some(rc) = ptr.as_ref() {
-                    let mut st = rc.borrow_mut();
+                if let Some(rc) = ptr.as_ref()
+                    && let Ok(mut st) = rc.try_borrow_mut()
+                {
                     let (x, y) = dip_coords(lparam, st.dpi);
                     st.pressed = hit_test_import(&st.layout, x, y);
                     st.focused = st.pressed;
@@ -1018,47 +1071,60 @@ unsafe extern "system" fn window_proc(
             }
             WM_LBUTTONUP => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<ImportState>;
-                if let Some(rc) = ptr.as_ref() {
-                    let mut st = rc.borrow_mut();
-                    let (x, y) = dip_coords(lparam, st.dpi);
-                    let released = hit_test_import(&st.layout, x, y);
-                    let pressed = st.pressed.take();
-                    if let (Some(p_id), Some(r_id)) = (pressed, released)
-                        && p_id == r_id
-                    {
-                        activate_import_control(&mut st, r_id);
+                if !ptr.is_null() {
+                    let rc = Rc::from_raw(ptr);
+                    let clone = rc.clone();
+                    let _ = Rc::into_raw(rc);
+                    let activated = if let Ok(mut st) = clone.try_borrow_mut() {
+                        let (x, y) = dip_coords(lparam, st.dpi);
+                        let released = hit_test_import(&st.layout, x, y);
+                        let pressed = st.pressed.take();
+                        st.invalidate();
+                        match (pressed, released) {
+                            (Some(p_id), Some(r_id)) if p_id == r_id => Some(r_id),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(id) = activated {
+                        activate_import_control(&clone, id);
                     }
-                    st.invalidate();
                 }
                 LRESULT(0)
             }
             WM_KEYDOWN => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<ImportState>;
-                if let Some(rc) = ptr.as_ref() {
-                    let mut st = rc.borrow_mut();
+                if !ptr.is_null() {
+                    let rc = Rc::from_raw(ptr);
+                    let clone = rc.clone();
+                    let _ = Rc::into_raw(rc);
                     let vk = wparam.0 as u16;
                     if vk == VK_TAB.0 {
-                        let shift = (GetKeyState(VK_SHIFT.0 as i32) & (0x8000u16 as i16)) != 0;
-                        let cur = st.focused.and_then(|f| {
-                            IMPORT_FOCUS_ORDER
-                                .iter()
-                                .position(|x| std::mem::discriminant(x) == std::mem::discriminant(&f))
-                        });
-                        let next_idx = match (cur, shift) {
-                            (None, false) => 0,
-                            (None, true) => IMPORT_FOCUS_ORDER.len() - 1,
-                            (Some(i), false) => (i + 1) % IMPORT_FOCUS_ORDER.len(),
-                            (Some(0), true) => IMPORT_FOCUS_ORDER.len() - 1,
-                            (Some(i), true) => i - 1,
-                        };
-                        st.focused = Some(IMPORT_FOCUS_ORDER[next_idx]);
-                        st.invalidate();
+                        if let Ok(mut st) = clone.try_borrow_mut() {
+                            let shift = (GetKeyState(VK_SHIFT.0 as i32) & (0x8000u16 as i16)) != 0;
+                            let cur = st.focused.and_then(|f| {
+                                IMPORT_FOCUS_ORDER.iter().position(|x| {
+                                    std::mem::discriminant(x) == std::mem::discriminant(&f)
+                                })
+                            });
+                            let next_idx = match (cur, shift) {
+                                (None, false) => 0,
+                                (None, true) => IMPORT_FOCUS_ORDER.len() - 1,
+                                (Some(i), false) => (i + 1) % IMPORT_FOCUS_ORDER.len(),
+                                (Some(0), true) => IMPORT_FOCUS_ORDER.len() - 1,
+                                (Some(i), true) => i - 1,
+                            };
+                            st.focused = Some(IMPORT_FOCUS_ORDER[next_idx]);
+                            st.invalidate();
+                        }
                         return LRESULT(0);
-                    } else if (vk == VK_SPACE.0 || vk == VK_RETURN.0)
-                        && let Some(fid) = st.focused
-                    {
-                        activate_import_control(&mut st, fid);
-                        return LRESULT(0);
+                    } else if vk == VK_SPACE.0 || vk == VK_RETURN.0 {
+                        let focused = clone.try_borrow().ok().and_then(|st| st.focused);
+                        if let Some(fid) = focused {
+                            activate_import_control(&clone, fid);
+                            return LRESULT(0);
+                        }
                     }
                 }
                 DefWindowProcW(hwnd, message, wparam, lparam)

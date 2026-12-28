@@ -49,7 +49,7 @@ This document lists third-party models, vendored source code, and locked Rust cr
 ### GPL-3.0-or-later (2)
 
 - `tinyasr 0.1.0` — https://github.com/dkaraush/tinyasr
-- `slovotok 1.0.0` — https://github.com/andrej-gorochko/slovotok (fork of `tinyasr-desktop` / https://github.com/sefga/dictor-tinyasr)
+- `slovotok 1.0.1` — https://github.com/andrej-gorochko/slovotok (fork of `tinyasr-desktop` / https://github.com/sefga/dictor-tinyasr)
 
 ### MIT (16)
 

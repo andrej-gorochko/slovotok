@@ -3,8 +3,8 @@
 101 ICON "assets/dictor.ico"
 
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION 1,0,1,0
+PRODUCTVERSION 1,0,1,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -16,7 +16,7 @@ BEGIN
             VALUE "OriginalFilename", "slovotok.exe"
             VALUE "ProductName", "Slovotok"
             VALUE "LegalCopyright", "Copyright (C) 2026 Slovotok Contributors (based on Dictor / tinyasr, GPL-3.0-or-later)"
-            VALUE "FileVersion", "1.0.0"
+            VALUE "FileVersion", "1.0.1"
         END
     END
     BLOCK "VarFileInfo"

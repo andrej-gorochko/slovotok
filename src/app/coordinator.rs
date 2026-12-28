@@ -316,14 +316,26 @@ impl AppCoordinator {
             TrayAction::SetInsertMode(mode) => {
                 self.config.insert_mode = mode;
                 let _ = self.config.save_default_location();
+                self.settings.sync_config(&self.config);
                 self.show_status(OverlayPhase::Notice(format!(
                     "Способ ввода: {}",
                     mode.label_ru()
                 )));
             }
             TrayAction::SetLanguage(pref) => {
+                if let crate::storage::config::LanguagePreference::Fixed(code) = &pref
+                    && let Some((pack, _)) = crate::asr::catalog::pack_for_lang(
+                        code,
+                        &self.installed_packs,
+                        Some(&self.config.active_pack_id),
+                    )
+                {
+                    self.config.active_pack_id = pack.id.to_string();
+                }
                 self.config.language_preference = pref;
                 let _ = self.config.save_default_location();
+                self.push_runtime_settings_to_asr();
+                self.settings.sync_config(&self.config);
                 let label = match &self.config.language_preference {
                     crate::storage::config::LanguagePreference::Auto => "Авто (tinylid)".to_string(),
                     crate::storage::config::LanguagePreference::Fixed(c) => {
@@ -946,9 +958,19 @@ impl AppCoordinator {
             }
             SettingsAction::SelectPack(pack_id) => {
                 if self.installed_packs.iter().any(|id| id == &pack_id) {
-                    self.config.active_pack_id = pack_id;
+                    self.config.active_pack_id = pack_id.clone();
+                    // Если выбранный фиксированный язык не входит в новый пакет — переключаем на Auto.
+                    if let crate::storage::config::LanguagePreference::Fixed(code) =
+                        &self.config.language_preference
+                        && crate::asr::catalog::find_pack(&pack_id)
+                            .is_some_and(|p| crate::asr::catalog::pack_supports_lang(p, code).is_none())
+                    {
+                        self.config.language_preference =
+                            crate::storage::config::LanguagePreference::Auto;
+                    }
                     let _ = self.config.save_default_location();
                     self.push_runtime_settings_to_asr();
+                    self.settings.sync_config(&self.config);
                     self.settings.set_pack_status(Some(format!(
                         "Активный пакет: {}",
                         self.config.active_pack_id

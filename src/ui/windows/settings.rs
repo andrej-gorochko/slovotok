@@ -40,9 +40,7 @@ use super::canvas::{
     draw_segmented, draw_selector, draw_switch, draw_text, draw_vu_meter, request_mouse_leave,
     scaled_window_size, segmented_rects, wide_null,
 };
-use crate::asr::catalog::{
-    EMBEDDED_PACK_ID, ModelPackSpec, all_packs, lang_badge, lang_label_with_code,
-};
+use crate::asr::catalog::{ModelPackSpec, all_packs, lang_badge, lang_label_with_code};
 use crate::audio::capture::{AudioInputDeviceInfo, list_input_devices};
 use crate::hotkey::binding::{HotkeyBinding, ModifierKey, TriggerMode, VK_ESCAPE, is_modifier_vk};
 use crate::hotkey::win32_hook::Win32KeyboardHook;
@@ -344,6 +342,113 @@ fn truncate_one_line(s: &str, max_chars: usize) -> String {
     }
 }
 
+fn sync_child_controls(state: &Rc<RefCell<SettingsState>>) {
+    let (scale, tab, edit_filter, edit_hotwords, edit_replacements) = {
+        let Ok(st) = state.try_borrow() else {
+            return;
+        };
+        (
+            st.dpi.max(96) as f32 / 96.0,
+            st.tab,
+            st.edit_filter,
+            st.edit_hotwords,
+            st.edit_replacements,
+        )
+    };
+    let place = |hwnd: HWND, r: RectF, show: bool| {
+        if hwnd.0.is_null() {
+            return;
+        }
+        let inner = r.inset(6.0, 4.0);
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                (inner.left * scale).round() as i32,
+                (inner.top * scale).round() as i32,
+                (inner.width() * scale).round() as i32,
+                (inner.height() * scale).round() as i32,
+                SWP_NOZORDER,
+            );
+            let _ = ShowWindow(hwnd, if show { SW_SHOW } else { SW_HIDE });
+        }
+    };
+    let (filter_frame, _, _, _, _) = t1_rects();
+    let (_, _, _, _, hot_frame, _, rep_frame, _, _) = t2_rects();
+
+    // Без активного заимствования RefCell: ShowWindow/SetWindowPos шлют WM_CTLCOLOREDIT синхронно!
+    place(edit_filter, filter_frame, tab == SettingsTab::Languages);
+    place(edit_hotwords, hot_frame, tab == SettingsTab::Dictionary);
+    place(
+        edit_replacements,
+        rep_frame,
+        tab == SettingsTab::Dictionary,
+    );
+}
+
+fn sync_dict_text_boxes(state: &Rc<RefCell<SettingsState>>) {
+    let (edit_hotwords, edit_replacements, hot_lines, rep_lines) = {
+        let Ok(mut st) = state.try_borrow_mut() else {
+            return;
+        };
+        st.suppress_edit_change = true;
+        (
+            st.edit_hotwords,
+            st.edit_replacements,
+            st.dictionary.hotwords_to_lines(),
+            st.dictionary.replacements_to_lines(),
+        )
+    };
+    let hot_w = wide_null(&hot_lines);
+    let rep_w = wide_null(&rep_lines);
+    unsafe {
+        if !edit_hotwords.0.is_null() {
+            let _ = SetWindowTextW(edit_hotwords, PCWSTR(hot_w.as_ptr()));
+        }
+        if !edit_replacements.0.is_null() {
+            let _ = SetWindowTextW(edit_replacements, PCWSTR(rep_w.as_ptr()));
+        }
+    }
+    if let Ok(mut st) = state.try_borrow_mut() {
+        st.suppress_edit_change = false;
+    }
+}
+
+fn refresh_theme(state: &Rc<RefCell<SettingsState>>) {
+    let (hwnd, palette, edits) = {
+        let Ok(mut st) = state.try_borrow_mut() else {
+            return;
+        };
+        st.palette = ThemePalette::for_mode(detect_windows_theme());
+        st.recreate_edit_brush();
+        (
+            st.hwnd,
+            st.palette,
+            [st.edit_filter, st.edit_hotwords, st.edit_replacements],
+        )
+    };
+    if !hwnd.0.is_null() {
+        apply_dwm_window_theme(hwnd, &palette);
+    }
+    sync_child_controls(state);
+    unsafe {
+        for edit in edits {
+            if !edit.0.is_null() {
+                let _ = InvalidateRect(Some(edit), None, true);
+            }
+        }
+        if !hwnd.0.is_null() {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+    }
+}
+
+fn invalidate_hwnd(state: &Rc<RefCell<SettingsState>>) {
+    if let Ok(st) = state.try_borrow() {
+        st.invalidate();
+    }
+}
+
 impl SettingsState {
     fn invalidate(&self) {
         if !self.hwnd.0.is_null() {
@@ -360,69 +465,6 @@ impl SettingsState {
             }
             self.edit_brush = CreateSolidBrush(COLORREF(self.palette.subtle_bg.to_colorref()));
         }
-    }
-
-    fn sync_child_controls(&self) {
-        let scale = self.dpi.max(96) as f32 / 96.0;
-        let place = |hwnd: HWND, r: RectF, show: bool| {
-            if hwnd.0.is_null() {
-                return;
-            }
-            let inner = r.inset(6.0, 4.0);
-            unsafe {
-                let _ = SetWindowPos(
-                    hwnd,
-                    None,
-                    (inner.left * scale).round() as i32,
-                    (inner.top * scale).round() as i32,
-                    (inner.width() * scale).round() as i32,
-                    (inner.height() * scale).round() as i32,
-                    SWP_NOZORDER,
-                );
-                let _ = ShowWindow(hwnd, if show { SW_SHOW } else { SW_HIDE });
-            }
-        };
-        let (filter_frame, _, _, _, _) = t1_rects();
-        let (_, _, _, _, hot_frame, _, rep_frame, _, _) = t2_rects();
-
-        place(
-            self.edit_filter,
-            filter_frame,
-            self.tab == SettingsTab::Languages,
-        );
-        place(
-            self.edit_hotwords,
-            hot_frame,
-            self.tab == SettingsTab::Dictionary,
-        );
-        place(
-            self.edit_replacements,
-            rep_frame,
-            self.tab == SettingsTab::Dictionary,
-        );
-    }
-
-    fn sync_dict_text_boxes(&mut self) {
-        self.suppress_edit_change = true;
-        let hot_w = wide_null(&self.dictionary.hotwords_to_lines());
-        let rep_w = wide_null(&self.dictionary.replacements_to_lines());
-        unsafe {
-            if !self.edit_hotwords.0.is_null() {
-                let _ = SetWindowTextW(self.edit_hotwords, PCWSTR(hot_w.as_ptr()));
-            }
-            if !self.edit_replacements.0.is_null() {
-                let _ = SetWindowTextW(self.edit_replacements, PCWSTR(rep_w.as_ptr()));
-            }
-        }
-        self.suppress_edit_change = false;
-    }
-
-    fn refresh_theme(&mut self) {
-        self.palette = ThemePalette::for_mode(detect_windows_theme());
-        apply_dwm_window_theme(self.hwnd, &self.palette);
-        self.recreate_edit_brush();
-        self.sync_child_controls();
-        self.invalidate();
     }
 
     fn sync_anim_timer(&self) {
@@ -550,17 +592,26 @@ impl SettingsWindow {
     }
 
     pub fn show(&self, config: &UserConfig) {
-        self.show_tab(config, self.state.borrow().tab);
+        let tab = self.state.borrow().tab;
+        self.show_tab(config, tab);
+    }
+
+    pub fn sync_config(&self, config: &UserConfig) {
+        if let Ok(mut st) = self.state.try_borrow_mut() {
+            st.config = config.clone();
+            st.invalidate();
+        }
     }
 
     pub fn show_tab(&self, config: &UserConfig, tab: SettingsTab) {
+        let devices = list_input_devices();
         {
             let mut st = self.state.borrow_mut();
             st.config = config.clone();
             st.tab = tab;
-            st.devices = list_input_devices();
-            st.refresh_theme();
+            st.devices = devices;
         }
+        refresh_theme(&self.state);
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_SHOW);
             let _ = SetForegroundWindow(self.hwnd);
@@ -605,11 +656,13 @@ impl SettingsWindow {
     }
 
     pub fn set_dictionary(&self, dict: &DictionaryConfig, msg: Option<String>) {
-        let mut st = self.state.borrow_mut();
-        st.dictionary = dict.clone();
-        st.dict_status_msg = msg;
-        st.sync_dict_text_boxes();
-        st.invalidate();
+        {
+            let mut st = self.state.borrow_mut();
+            st.dictionary = dict.clone();
+            st.dict_status_msg = msg;
+        }
+        sync_dict_text_boxes(&self.state);
+        invalidate_hwnd(&self.state);
     }
 
     pub fn set_history(&self, items: Vec<HistoryItem>) {
@@ -824,7 +877,7 @@ fn hit_test(st: &SettingsState, x: f32, y: f32) -> Option<ControlId> {
                 ControlId::SwitchSound,
                 ControlId::SwitchAutostart,
             ];
-            for (row, id) in rows.iter().zip(ids.into_iter()) {
+            for (row, id) in rows.iter().zip(ids) {
                 if row.contains(x, y) {
                     return Some(id);
                 }
@@ -897,22 +950,32 @@ fn hit_test(st: &SettingsState, x: f32, y: f32) -> Option<ControlId> {
     None
 }
 
-fn show_mic_popup(st: &mut SettingsState) {
-    st.devices = list_input_devices();
+fn show_mic_popup(state: &Rc<RefCell<SettingsState>>) {
+    let devices = list_input_devices();
+    let (hwnd, scale, current_id) = {
+        let Ok(mut st) = state.try_borrow_mut() else {
+            return;
+        };
+        st.devices = devices.clone();
+        (
+            st.hwnd,
+            st.dpi.max(96) as f32 / 96.0,
+            st.config.input_device_id.clone(),
+        )
+    };
     let mic_sel = t0_rects().mic_sel;
-    let scale = st.dpi.max(96) as f32 / 96.0;
     let mut pt = POINT {
         x: (mic_sel.left * scale).round() as i32,
         y: ((mic_sel.bottom + 2.0) * scale).round() as i32,
     };
-    unsafe {
-        let _ = ClientToScreen(st.hwnd, &mut pt);
+    let chosen = unsafe {
+        let _ = ClientToScreen(hwnd, &mut pt);
         let Ok(menu) = CreatePopupMenu() else { return };
         let def_w = wide_null("Системный микрофон по умолчанию");
         let _ = AppendMenuW(
             menu,
             MF_STRING
-                | if st.config.input_device_id.is_none() {
+                | if current_id.is_none() {
                     MF_CHECKED
                 } else {
                     MF_UNCHECKED
@@ -920,8 +983,8 @@ fn show_mic_popup(st: &mut SettingsState) {
             1,
             PCWSTR(def_w.as_ptr()),
         );
-        for (idx, dev) in st.devices.iter().enumerate() {
-            let checked = st.config.input_device_id.as_deref() == Some(dev.id.as_str());
+        for (idx, dev) in devices.iter().enumerate() {
+            let checked = current_id.as_deref() == Some(dev.id.as_str());
             let name_w = wide_null(&dev.name);
             let _ = AppendMenuW(
                 menu,
@@ -930,49 +993,64 @@ fn show_mic_popup(st: &mut SettingsState) {
                 PCWSTR(name_w.as_ptr()),
             );
         }
-        let _ = SetForegroundWindow(st.hwnd);
+        let _ = SetForegroundWindow(hwnd);
         let cmd = TrackPopupMenu(
             menu,
             TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD,
             pt.x,
             pt.y,
             Some(0),
-            st.hwnd,
+            hwnd,
             None,
         );
         let _ = DestroyMenu(menu);
-        let chosen = cmd.0 as usize;
-        if chosen == 1 {
+        cmd.0 as usize
+    };
+    if chosen == 1 {
+        if let Ok(mut st) = state.try_borrow_mut() {
             st.config.input_device_id = None;
             let _ = st
                 .action_tx
                 .send(SettingsAction::ConfigUpdated(st.config.clone()));
             st.invalidate();
-        } else if chosen >= 100 && chosen - 100 < st.devices.len() {
-            st.config.input_device_id = Some(st.devices[chosen - 100].id.clone());
-            let _ = st
-                .action_tx
-                .send(SettingsAction::ConfigUpdated(st.config.clone()));
-            st.invalidate();
         }
+    } else if chosen >= 100
+        && chosen - 100 < devices.len()
+        && let Ok(mut st) = state.try_borrow_mut()
+    {
+        st.config.input_device_id = Some(devices[chosen - 100].id.clone());
+        let _ = st
+            .action_tx
+            .send(SettingsAction::ConfigUpdated(st.config.clone()));
+        st.invalidate();
     }
 }
 
-fn show_lang_popup(st: &mut SettingsState) {
+fn show_lang_popup(state: &Rc<RefCell<SettingsState>>) {
+    let (hwnd, scale, current_pref, langs) = {
+        let Ok(st) = state.try_borrow() else {
+            return;
+        };
+        (
+            st.hwnd,
+            st.dpi.max(96) as f32 / 96.0,
+            st.config.language_preference.clone(),
+            st.installed_langs.clone(),
+        )
+    };
     let lang_drop = t0_rects().lang_drop;
-    let scale = st.dpi.max(96) as f32 / 96.0;
     let mut pt = POINT {
         x: (lang_drop.left * scale).round() as i32,
         y: ((lang_drop.bottom + 2.0) * scale).round() as i32,
     };
-    unsafe {
-        let _ = ClientToScreen(st.hwnd, &mut pt);
+    let chosen = unsafe {
+        let _ = ClientToScreen(hwnd, &mut pt);
         let Ok(menu) = CreatePopupMenu() else { return };
         let auto_w = wide_null("Авто (tinylid)");
         let _ = AppendMenuW(
             menu,
             MF_STRING
-                | if st.config.language_preference.is_auto() {
+                | if current_pref.is_auto() {
                     MF_CHECKED
                 } else {
                     MF_UNCHECKED
@@ -981,10 +1059,8 @@ fn show_lang_popup(st: &mut SettingsState) {
             PCWSTR(auto_w.as_ptr()),
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        for (idx, (_, code)) in st.installed_langs.iter().enumerate() {
-            let checked = st
-                .config
-                .language_preference
+        for (idx, (_, code)) in langs.iter().enumerate() {
+            let checked = current_pref
                 .fixed_lang()
                 .is_some_and(|f| f.eq_ignore_ascii_case(code));
             let label = wide_null(&lang_label_with_code(code));
@@ -995,208 +1071,244 @@ fn show_lang_popup(st: &mut SettingsState) {
                 PCWSTR(label.as_ptr()),
             );
         }
-        let _ = SetForegroundWindow(st.hwnd);
+        let _ = SetForegroundWindow(hwnd);
         let cmd = TrackPopupMenu(
             menu,
             TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD,
             pt.x,
             pt.y,
             Some(0),
-            st.hwnd,
+            hwnd,
             None,
         );
         let _ = DestroyMenu(menu);
-        let chosen = cmd.0 as usize;
-        if chosen == 1 {
+        cmd.0 as usize
+    };
+    if chosen == 1 {
+        if let Ok(mut st) = state.try_borrow_mut() {
             st.config.language_preference = LanguagePreference::Auto;
             let _ = st
                 .action_tx
                 .send(SettingsAction::ConfigUpdated(st.config.clone()));
             st.invalidate();
-        } else if chosen >= 100 && chosen - 100 < st.installed_langs.len() {
-            let (pack_id, code) = st.installed_langs[chosen - 100].clone();
-            st.config.active_pack_id = pack_id;
-            st.config.language_preference = LanguagePreference::Fixed(code);
-            let _ = st
-                .action_tx
-                .send(SettingsAction::ConfigUpdated(st.config.clone()));
-            st.invalidate();
         }
+    } else if chosen >= 100
+        && chosen - 100 < langs.len()
+        && let Ok(mut st) = state.try_borrow_mut()
+    {
+        let (pack_id, code) = langs[chosen - 100].clone();
+        st.config.active_pack_id = pack_id;
+        st.config.language_preference = LanguagePreference::Fixed(code);
+        let _ = st
+            .action_tx
+            .send(SettingsAction::ConfigUpdated(st.config.clone()));
+        st.invalidate();
     }
 }
 
-fn activate_control(st: &mut SettingsState, id: ControlId) {
+fn activate_control(state: &Rc<RefCell<SettingsState>>, id: ControlId) {
     match id {
         ControlId::Tab(idx) => {
-            st.tab = SettingsTab::from_index(idx);
-            st.sync_child_controls();
-            st.invalidate();
-        }
-        ControlId::HotkeyBtn => {
-            if st.capturing_hotkey {
-                st.capturing_hotkey = false;
-                Win32KeyboardHook::set_capture_channel(None);
-                let _ = HOTKEY_CAPTURE_RX.lock().map(|mut g| *g = None);
-            } else {
-                let (tx, rx) = unbounded();
-                st.capturing_hotkey = true;
-                st.capture_held_mods.clear();
-                st.capture_peak_mods.clear();
-                st.capture_any_key_down = false;
-                let _ = HOTKEY_CAPTURE_RX.lock().map(|mut g| *g = Some(rx));
-                Win32KeyboardHook::set_capture_channel(Some(tx));
+            if let Ok(mut st) = state.try_borrow_mut() {
+                st.tab = SettingsTab::from_index(idx);
             }
-            st.invalidate();
+            sync_child_controls(state);
+            invalidate_hwnd(state);
         }
-        ControlId::ModeSeg(i) => {
-            let modes = [TriggerMode::Hybrid, TriggerMode::PushToTalk, TriggerMode::Toggle];
-            if let Some(&m) = modes.get(i) {
-                st.config.trigger_mode = m;
+        ControlId::LangDropdown => show_lang_popup(state),
+        ControlId::MicSelector => show_mic_popup(state),
+        ControlId::SaveDictBtn | ControlId::SwitchContextEnabled | ControlId::BoostSeg(_) => {
+            let (edit_hotwords, edit_replacements) = {
+                let Ok(mut st) = state.try_borrow_mut() else {
+                    return;
+                };
+                match id {
+                    ControlId::SwitchContextEnabled => {
+                        st.dictionary.context_enabled = !st.dictionary.context_enabled;
+                    }
+                    ControlId::BoostSeg(i) => {
+                        let scores = [0.9_f32, 1.3_f32, 1.8_f32];
+                        if let Some(&s) = scores.get(i) {
+                            st.dictionary.context_score = s;
+                        }
+                    }
+                    _ => {}
+                }
+                (st.edit_hotwords, st.edit_replacements)
+            };
+            // Читаем текст дочерних EDIT без активного borrow_mut.
+            let hot_text = read_edit_text(edit_hotwords);
+            let rep_text = read_edit_text(edit_replacements);
+            if let Ok(mut st) = state.try_borrow_mut() {
+                st.dictionary.hotwords = parse_hotwords_lines(&hot_text);
+                st.dictionary.replacements = parse_replacements_lines(&rep_text);
+                if matches!(id, ControlId::SaveDictBtn) {
+                    st.dict_status_msg = Some(format!(
+                        "Сохранено: {} подсказок, {} замен.",
+                        st.dictionary.hotwords.len(),
+                        st.dictionary.replacements.len()
+                    ));
+                }
                 let _ = st
                     .action_tx
-                    .send(SettingsAction::ConfigUpdated(st.config.clone()));
+                    .send(SettingsAction::DictionaryUpdated(st.dictionary.clone()));
                 st.invalidate();
             }
         }
-        ControlId::InsertSeg(i) => {
-            let modes = InsertMode::all();
-            if let Some(&m) = modes.get(i) {
-                st.config.insert_mode = m;
-                let _ = st
-                    .action_tx
-                    .send(SettingsAction::ConfigUpdated(st.config.clone()));
-                st.invalidate();
-            }
-        }
-        ControlId::LangDropdown => show_lang_popup(st),
-        ControlId::MicSelector => show_mic_popup(st),
-        ControlId::MicTestBtn => {
-            st.mic_testing = !st.mic_testing;
-            if !st.mic_testing {
-                st.mic_level_smooth = 0.0;
-            }
-            st.sync_anim_timer();
-            let _ = st
-                .action_tx
-                .send(SettingsAction::ToggleMicTest(st.mic_testing));
-            st.invalidate();
-        }
-        ControlId::SwitchLive => {
-            st.config.show_live_text = !st.config.show_live_text;
-            let _ = st
-                .action_tx
-                .send(SettingsAction::ConfigUpdated(st.config.clone()));
-            st.invalidate();
-        }
-        ControlId::SwitchPara => {
-            st.config.enable_paragraphing = !st.config.enable_paragraphing;
-            let _ = st
-                .action_tx
-                .send(SettingsAction::ConfigUpdated(st.config.clone()));
-            st.invalidate();
-        }
-        ControlId::SwitchSound => {
-            st.config.sound_cues = !st.config.sound_cues;
-            let _ = st
-                .action_tx
-                .send(SettingsAction::ConfigUpdated(st.config.clone()));
-            st.invalidate();
-        }
-        ControlId::SwitchAutostart => {
-            st.config.autostart = !st.config.autostart;
-            let _ = st
-                .action_tx
-                .send(SettingsAction::ConfigUpdated(st.config.clone()));
-            st.invalidate();
-        }
-        ControlId::SwitchAutoAllPacks => {
-            st.config.auto_detect_all_packs = !st.config.auto_detect_all_packs;
-            let _ = st
-                .action_tx
-                .send(SettingsAction::ConfigUpdated(st.config.clone()));
-            st.invalidate();
-        }
-        ControlId::PackPrimaryBtn(idx) => {
-            let packs = filtered_packs(&st.pack_filter);
-            if let Some(pack) = packs.get(idx) {
-                let pack_id = pack.id.to_string();
-                if st.pack_downloads.contains_key(&pack_id) {
+        other => {
+            let Ok(mut st) = state.try_borrow_mut() else {
+                return;
+            };
+            match other {
+                ControlId::HotkeyBtn => {
+                    if st.capturing_hotkey {
+                        st.capturing_hotkey = false;
+                        Win32KeyboardHook::set_capture_channel(None);
+                        let _ = HOTKEY_CAPTURE_RX.lock().map(|mut g| *g = None);
+                    } else {
+                        let (tx, rx) = unbounded();
+                        st.capturing_hotkey = true;
+                        st.capture_held_mods.clear();
+                        st.capture_peak_mods.clear();
+                        st.capture_any_key_down = false;
+                        let _ = HOTKEY_CAPTURE_RX.lock().map(|mut g| *g = Some(rx));
+                        Win32KeyboardHook::set_capture_channel(Some(tx));
+                    }
+                    st.invalidate();
+                }
+                ControlId::ModeSeg(i) => {
+                    let modes = [
+                        TriggerMode::Hybrid,
+                        TriggerMode::PushToTalk,
+                        TriggerMode::Toggle,
+                    ];
+                    if let Some(&m) = modes.get(i) {
+                        st.config.trigger_mode = m;
+                        let _ = st
+                            .action_tx
+                            .send(SettingsAction::ConfigUpdated(st.config.clone()));
+                        st.invalidate();
+                    }
+                }
+                ControlId::InsertSeg(i) => {
+                    let modes = InsertMode::all();
+                    if let Some(&m) = modes.get(i) {
+                        st.config.insert_mode = m;
+                        let _ = st
+                            .action_tx
+                            .send(SettingsAction::ConfigUpdated(st.config.clone()));
+                        st.invalidate();
+                    }
+                }
+                ControlId::MicTestBtn => {
+                    st.mic_testing = !st.mic_testing;
+                    if !st.mic_testing {
+                        st.mic_level_smooth = 0.0;
+                    }
+                    st.sync_anim_timer();
                     let _ = st
                         .action_tx
-                        .send(SettingsAction::CancelDownloadPack(pack_id));
-                } else if st.installed_packs.iter().any(|id| id == pack.id) {
-                    st.config.active_pack_id = pack_id.clone();
-                    let _ = st.action_tx.send(SettingsAction::SelectPack(pack_id));
-                } else {
-                    st.pack_downloads.insert(pack_id.clone(), 0);
-                    st.pack_status_msg = Some(format!("Загрузка {}…", pack.id));
-                    let _ = st.action_tx.send(SettingsAction::DownloadPack(pack_id));
+                        .send(SettingsAction::ToggleMicTest(st.mic_testing));
+                    st.invalidate();
                 }
-                st.invalidate();
+                ControlId::SwitchLive => {
+                    st.config.show_live_text = !st.config.show_live_text;
+                    let _ = st
+                        .action_tx
+                        .send(SettingsAction::ConfigUpdated(st.config.clone()));
+                    st.invalidate();
+                }
+                ControlId::SwitchPara => {
+                    st.config.enable_paragraphing = !st.config.enable_paragraphing;
+                    let _ = st
+                        .action_tx
+                        .send(SettingsAction::ConfigUpdated(st.config.clone()));
+                    st.invalidate();
+                }
+                ControlId::SwitchSound => {
+                    st.config.sound_cues = !st.config.sound_cues;
+                    let _ = st
+                        .action_tx
+                        .send(SettingsAction::ConfigUpdated(st.config.clone()));
+                    st.invalidate();
+                }
+                ControlId::SwitchAutostart => {
+                    st.config.autostart = !st.config.autostart;
+                    let _ = st
+                        .action_tx
+                        .send(SettingsAction::ConfigUpdated(st.config.clone()));
+                    st.invalidate();
+                }
+                ControlId::SwitchAutoAllPacks => {
+                    st.config.auto_detect_all_packs = !st.config.auto_detect_all_packs;
+                    let _ = st
+                        .action_tx
+                        .send(SettingsAction::ConfigUpdated(st.config.clone()));
+                    st.invalidate();
+                }
+                ControlId::PackPrimaryBtn(idx) => {
+                    let packs = filtered_packs(&st.pack_filter);
+                    if let Some(pack) = packs.get(idx) {
+                        let pack_id = pack.id.to_string();
+                        if st.pack_downloads.contains_key(&pack_id) {
+                            let _ = st
+                                .action_tx
+                                .send(SettingsAction::CancelDownloadPack(pack_id));
+                        } else if st.installed_packs.iter().any(|id| id == pack.id) {
+                            st.config.active_pack_id = pack_id.clone();
+                            let _ = st.action_tx.send(SettingsAction::SelectPack(pack_id));
+                        } else {
+                            st.pack_downloads.insert(pack_id.clone(), 0);
+                            st.pack_status_msg = Some(format!("Загрузка {}…", pack.id));
+                            let _ = st.action_tx.send(SettingsAction::DownloadPack(pack_id));
+                        }
+                        st.invalidate();
+                    }
+                }
+                ControlId::PackDeleteBtn(idx) => {
+                    let packs = filtered_packs(&st.pack_filter);
+                    if let Some(pack) = packs.get(idx)
+                        && !pack.embedded
+                    {
+                        let _ = st
+                            .action_tx
+                            .send(SettingsAction::DeletePack(pack.id.to_string()));
+                    }
+                }
+                ControlId::OpenDictJsonBtn => {
+                    let _ = st.action_tx.send(SettingsAction::OpenDictionaryFile);
+                }
+                ControlId::HistCopyBtn(idx) => {
+                    if let Some(item) = st.history.get(idx) {
+                        let _ = st.action_tx.send(SettingsAction::CopyHistoryItem(item.id));
+                    }
+                }
+                ControlId::HistDeleteBtn(idx) => {
+                    if let Some(item) = st.history.get(idx) {
+                        let _ = st
+                            .action_tx
+                            .send(SettingsAction::DeleteHistoryItem(item.id));
+                    }
+                }
+                ControlId::HistClearBtn => {
+                    let _ = st.action_tx.send(SettingsAction::ClearHistory);
+                }
+                ControlId::ImportBtn => {
+                    let _ = st.action_tx.send(SettingsAction::OpenImport);
+                }
+                ControlId::ExitBtn => {
+                    let _ = st.action_tx.send(SettingsAction::ExitRequested);
+                }
+                ControlId::MinimizeBtn => {
+                    let _ = st.action_tx.send(SettingsAction::MinimizedToTray);
+                }
+                ControlId::Tab(_)
+                | ControlId::LangDropdown
+                | ControlId::MicSelector
+                | ControlId::SaveDictBtn
+                | ControlId::SwitchContextEnabled
+                | ControlId::BoostSeg(_) => unreachable!(),
             }
-        }
-        ControlId::PackDeleteBtn(idx) => {
-            let packs = filtered_packs(&st.pack_filter);
-            if let Some(pack) = packs.get(idx)
-                && !pack.embedded
-            {
-                let _ = st
-                    .action_tx
-                    .send(SettingsAction::DeletePack(pack.id.to_string()));
-            }
-        }
-        ControlId::SwitchContextEnabled => {
-            st.dictionary.context_enabled = !st.dictionary.context_enabled;
-            st.invalidate();
-        }
-        ControlId::BoostSeg(i) => {
-            let scores = [0.9_f32, 1.3_f32, 1.8_f32];
-            if let Some(&s) = scores.get(i) {
-                st.dictionary.context_score = s;
-                st.invalidate();
-            }
-        }
-        ControlId::OpenDictJsonBtn => {
-            let _ = st.action_tx.send(SettingsAction::OpenDictionaryFile);
-        }
-        ControlId::SaveDictBtn => {
-            let hot_text = read_edit_text(st.edit_hotwords);
-            let rep_text = read_edit_text(st.edit_replacements);
-            st.dictionary.hotwords = parse_hotwords_lines(&hot_text);
-            st.dictionary.replacements = parse_replacements_lines(&rep_text);
-            st.dict_status_msg = Some(format!(
-                "Сохранено: {} подсказок, {} замен.",
-                st.dictionary.hotwords.len(),
-                st.dictionary.replacements.len()
-            ));
-            let _ = st
-                .action_tx
-                .send(SettingsAction::DictionaryUpdated(st.dictionary.clone()));
-            st.invalidate();
-        }
-        ControlId::HistCopyBtn(idx) => {
-            if let Some(item) = st.history.get(idx) {
-                let _ = st.action_tx.send(SettingsAction::CopyHistoryItem(item.id));
-            }
-        }
-        ControlId::HistDeleteBtn(idx) => {
-            if let Some(item) = st.history.get(idx) {
-                let _ = st
-                    .action_tx
-                    .send(SettingsAction::DeleteHistoryItem(item.id));
-            }
-        }
-        ControlId::HistClearBtn => {
-            let _ = st.action_tx.send(SettingsAction::ClearHistory);
-        }
-        ControlId::ImportBtn => {
-            let _ = st.action_tx.send(SettingsAction::OpenImport);
-        }
-        ControlId::ExitBtn => {
-            let _ = st.action_tx.send(SettingsAction::ExitRequested);
-        }
-        ControlId::MinimizeBtn => {
-            let _ = st.action_tx.send(SettingsAction::MinimizedToTray);
         }
     }
 }
@@ -1845,7 +1957,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 let rc = Rc::from_raw(state_ptr);
                 let clone = rc.clone();
                 let _ = Rc::into_raw(rc);
-                {
+                let palette = {
                     let mut st = clone.borrow_mut();
                     st.hwnd = hwnd;
                     st.dpi = dpi;
@@ -1854,11 +1966,13 @@ unsafe extern "system" fn settings_wnd_proc(
                     st.edit_replacements = edit_replacements;
                     st.edit_font = font;
                     st.recreate_edit_brush();
-                    st.sync_dict_text_boxes();
-                    st.sync_child_controls();
-                    apply_dwm_window_theme(hwnd, &st.palette);
-                    DragAcceptFiles(hwnd, true);
-                }
+                    st.palette
+                };
+                // Все синхронные Win32-вызовы строго вне RefCell::borrow_mut!
+                sync_dict_text_boxes(&clone);
+                sync_child_controls(&clone);
+                apply_dwm_window_theme(hwnd, &palette);
+                DragAcceptFiles(hwnd, true);
 
                 let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
                 let (win_w, win_h) = scaled_window_size(WIN_W, WIN_H, style, WS_EX_CONTROLPARENT, dpi);
@@ -1870,16 +1984,19 @@ unsafe extern "system" fn settings_wnd_proc(
                 let mut ps = PAINTSTRUCT::default();
                 let _ = BeginPaint(hwnd, &mut ps);
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<SettingsState>;
-                if let Some(rc) = ptr.as_ref() {
-                    paint_settings(&mut rc.borrow_mut());
+                if let Some(rc) = ptr.as_ref()
+                    && let Ok(mut st) = rc.try_borrow_mut()
+                {
+                    paint_settings(&mut st);
                 }
                 let _ = EndPaint(hwnd, &ps);
                 LRESULT(0)
             }
             WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<SettingsState>;
-                if let Some(rc) = ptr.as_ref() {
-                    let st = rc.borrow();
+                if let Some(rc) = ptr.as_ref()
+                    && let Ok(st) = rc.try_borrow()
+                {
                     let hdc = HDC(wparam.0 as *mut _);
                     let _ = SetBkColor(hdc, COLORREF(st.palette.subtle_bg.to_colorref()));
                     let _ = SetTextColor(hdc, COLORREF(st.palette.text_primary.to_colorref()));
@@ -1892,12 +2009,20 @@ unsafe extern "system" fn settings_wnd_proc(
                 let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
                 if id == ID_EDIT_FILTER && code == EN_CHANGE {
                     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<SettingsState>;
-                    if let Some(rc) = ptr.as_ref() {
-                        let mut st = rc.borrow_mut();
-                        if !st.suppress_edit_change {
-                            st.pack_filter = read_edit_text(st.edit_filter);
-                            st.lang_scroll = 0.0;
-                            st.invalidate();
+                    if !ptr.is_null() {
+                        let rc = Rc::from_raw(ptr);
+                        let clone = rc.clone();
+                        let _ = Rc::into_raw(rc);
+                        let edit_filter = clone.try_borrow().ok().and_then(|st| {
+                            (!st.suppress_edit_change).then_some(st.edit_filter)
+                        });
+                        if let Some(ef) = edit_filter {
+                            let text = read_edit_text(ef);
+                            if let Ok(mut st) = clone.try_borrow_mut() {
+                                st.pack_filter = text;
+                                st.lang_scroll = 0.0;
+                                st.invalidate();
+                            }
                         }
                     }
                     return LRESULT(0);
@@ -1907,8 +2032,9 @@ unsafe extern "system" fn settings_wnd_proc(
             WM_MOUSEWHEEL => {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as f32 / 120.0;
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<SettingsState>;
-                if let Some(rc) = ptr.as_ref() {
-                    let mut st = rc.borrow_mut();
+                if let Some(rc) = ptr.as_ref()
+                    && let Ok(mut st) = rc.try_borrow_mut()
+                {
                     match st.tab {
                         SettingsTab::Languages => {
                             let count = filtered_packs(&st.pack_filter).len() as f32;
@@ -1929,42 +2055,75 @@ unsafe extern "system" fn settings_wnd_proc(
             }
             WM_SIZE => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<SettingsState>;
-                if let Some(rc) = ptr.as_ref() {
-                    let st = rc.borrow();
-                    let w = (lparam.0 & 0xFFFF) as u32;
-                    let h = ((lparam.0 >> 16) & 0xFFFF) as u32;
-                    if let Some(rt) = st.rt.as_ref() && w > 0 && h > 0 {
-                        let _ = rt.Resize(&D2D_SIZE_U { width: w, height: h });
+                if !ptr.is_null() {
+                    let rc = Rc::from_raw(ptr);
+                    let clone = rc.clone();
+                    let _ = Rc::into_raw(rc);
+                    if let Ok(st) = clone.try_borrow() {
+                        let w = (lparam.0 & 0xFFFF) as u32;
+                        let h = ((lparam.0 >> 16) & 0xFFFF) as u32;
+                        if let Some(rt) = st.rt.as_ref() && w > 0 && h > 0 {
+                            let _ = rt.Resize(&D2D_SIZE_U { width: w, height: h });
+                        }
+                        st.invalidate();
                     }
-                    st.sync_child_controls();
-                    st.invalidate();
+                    sync_child_controls(&clone);
                 }
                 LRESULT(0)
             }
             WM_DPICHANGED => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<SettingsState>;
-                if let Some(rc) = ptr.as_ref() {
-                    let mut st = rc.borrow_mut();
-                    st.dpi = ((wparam.0 & 0xFFFF) as u32).max(96);
-                    if let Some(rt) = st.rt.as_ref() {
-                        rt.SetDpi(st.dpi as f32, st.dpi as f32);
+                if !ptr.is_null() {
+                    let rc = Rc::from_raw(ptr);
+                    let clone = rc.clone();
+                    let _ = Rc::into_raw(rc);
+                    let font_update = if let Ok(mut st) = clone.try_borrow_mut() {
+                        let new_dpi = ((wparam.0 & 0xFFFF) as u32).max(96);
+                        st.dpi = new_dpi;
+                        if let Some(rt) = st.rt.as_ref() {
+                            rt.SetDpi(st.dpi as f32, st.dpi as f32);
+                        }
+                        let new_font = create_edit_font(new_dpi);
+                        let old_font = st.edit_font;
+                        st.edit_font = new_font;
+                        st.invalidate();
+                        Some((
+                            new_font,
+                            old_font,
+                            [st.edit_filter, st.edit_hotwords, st.edit_replacements],
+                        ))
+                    } else {
+                        None
+                    };
+                    if let Some((new_font, old_font, edits)) = font_update {
+                        for eh in edits {
+                            if !eh.0.is_null() {
+                                let _ = SendMessageW(eh, WM_SETFONT, Some(WPARAM(new_font.0 as usize)), Some(LPARAM(1)));
+                            }
+                        }
+                        if !old_font.0.is_null() {
+                            let _ = DeleteObject(old_font.into());
+                        }
                     }
-                    st.sync_child_controls();
-                    st.invalidate();
+                    sync_child_controls(&clone);
                 }
                 LRESULT(0)
             }
             WM_SETTINGCHANGE => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<SettingsState>;
-                if let Some(rc) = ptr.as_ref() {
-                    rc.borrow_mut().refresh_theme();
+                if !ptr.is_null() {
+                    let rc = Rc::from_raw(ptr);
+                    let clone = rc.clone();
+                    let _ = Rc::into_raw(rc);
+                    refresh_theme(&clone);
                 }
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<SettingsState>;
-                if let Some(rc) = ptr.as_ref() {
-                    let mut st = rc.borrow_mut();
+                if let Some(rc) = ptr.as_ref()
+                    && let Ok(mut st) = rc.try_borrow_mut()
+                {
                     if !st.tracking_mouse {
                         request_mouse_leave(hwnd);
                         st.tracking_mouse = true;
@@ -1980,8 +2139,9 @@ unsafe extern "system" fn settings_wnd_proc(
             }
             WM_MOUSELEAVE => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<SettingsState>;
-                if let Some(rc) = ptr.as_ref() {
-                    let mut st = rc.borrow_mut();
+                if let Some(rc) = ptr.as_ref()
+                    && let Ok(mut st) = rc.try_borrow_mut()
+                {
                     st.tracking_mouse = false;
                     if st.hovered.is_some() || st.pressed.is_some() {
                         st.hovered = None;
@@ -1993,8 +2153,9 @@ unsafe extern "system" fn settings_wnd_proc(
             }
             WM_LBUTTONDOWN => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<SettingsState>;
-                if let Some(rc) = ptr.as_ref() {
-                    let mut st = rc.borrow_mut();
+                if let Some(rc) = ptr.as_ref()
+                    && let Ok(mut st) = rc.try_borrow_mut()
+                {
                     let (x, y) = dip_coords(lparam, st.dpi);
                     st.pressed = hit_test(&st, x, y);
                     st.invalidate();
@@ -2003,42 +2164,56 @@ unsafe extern "system" fn settings_wnd_proc(
             }
             WM_LBUTTONUP => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<SettingsState>;
-                if let Some(rc) = ptr.as_ref() {
-                    let mut st = rc.borrow_mut();
-                    let (x, y) = dip_coords(lparam, st.dpi);
-                    let released = hit_test(&st, x, y);
-                    let pressed = st.pressed.take();
-                    if let (Some(p_id), Some(r_id)) = (pressed, released) && p_id == r_id {
-                        activate_control(&mut st, r_id);
+                if !ptr.is_null() {
+                    let rc = Rc::from_raw(ptr);
+                    let clone = rc.clone();
+                    let _ = Rc::into_raw(rc);
+                    let activated = if let Ok(mut st) = clone.try_borrow_mut() {
+                        let (x, y) = dip_coords(lparam, st.dpi);
+                        let released = hit_test(&st, x, y);
+                        let pressed = st.pressed.take();
+                        st.invalidate();
+                        match (pressed, released) {
+                            (Some(p_id), Some(r_id)) if p_id == r_id => Some(r_id),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(id) = activated {
+                        activate_control(&clone, id);
                     }
-                    st.invalidate();
                 }
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == TIMER_ANIM_ID => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<SettingsState>;
-                if let Some(rc) = ptr.as_ref() {
-                    rc.borrow().invalidate();
+                if let Some(rc) = ptr.as_ref()
+                    && let Ok(st) = rc.try_borrow()
+                {
+                    st.invalidate();
                 }
                 LRESULT(0)
             }
             WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<SettingsState>;
-                if let Some(rc) = ptr.as_ref() {
-                    let mut st = rc.borrow_mut();
-                    if st.capturing_hotkey {
-                        st.capturing_hotkey = false;
-                        Win32KeyboardHook::set_capture_channel(None);
-                        let _ = HOTKEY_CAPTURE_RX.lock().map(|mut g| *g = None);
-                        st.invalidate();
-                    }
+                if let Some(rc) = ptr.as_ref()
+                    && let Ok(mut st) = rc.try_borrow_mut()
+                    && st.capturing_hotkey
+                {
+                    st.capturing_hotkey = false;
+                    Win32KeyboardHook::set_capture_channel(None);
+                    let _ = HOTKEY_CAPTURE_RX.lock().map(|mut g| *g = None);
+                    st.invalidate();
                 }
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             WM_DROPFILES => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<SettingsState>;
-                if let Some(rc) = ptr.as_ref() {
-                    let _ = rc.borrow().action_tx.send(SettingsAction::DroppedAudio(
+                if let Some(rc) = ptr.as_ref()
+                    && let Ok(st) = rc.try_borrow()
+                {
+                    let _ = st.action_tx.send(SettingsAction::DroppedAudio(
                         super::import::dropped_file(wparam),
                     ));
                 }
@@ -2046,8 +2221,10 @@ unsafe extern "system" fn settings_wnd_proc(
             }
             WM_CLOSE => {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<SettingsState>;
-                if let Some(rc) = ptr.as_ref() {
-                    let _ = rc.borrow().action_tx.send(SettingsAction::MinimizedToTray);
+                if let Some(rc) = ptr.as_ref()
+                    && let Ok(st) = rc.try_borrow()
+                {
+                    let _ = st.action_tx.send(SettingsAction::MinimizedToTray);
                 }
                 LRESULT(0)
             }
@@ -2056,14 +2233,16 @@ unsafe extern "system" fn settings_wnd_proc(
                 if !ptr.is_null() {
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                     let rc = Rc::from_raw(ptr);
-                    let st = rc.borrow();
-                    if !st.edit_font.0.is_null() {
-                        let _ = DeleteObject(st.edit_font.into());
+                    let (edit_font, edit_brush) = {
+                        let st = rc.borrow();
+                        (st.edit_font, st.edit_brush)
+                    };
+                    if !edit_font.0.is_null() {
+                        let _ = DeleteObject(edit_font.into());
                     }
-                    if !st.edit_brush.0.is_null() {
-                        let _ = DeleteObject(st.edit_brush.into());
+                    if !edit_brush.0.is_null() {
+                        let _ = DeleteObject(edit_brush.into());
                     }
-                    drop(st);
                     drop(rc);
                 }
                 DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -2073,11 +2252,121 @@ unsafe extern "system" fn settings_wnd_proc(
     }
 }
 
-#[allow(dead_code)]
-fn _keep_embed_import() -> &'static str {
-    EMBEDDED_PACK_ID
-}
-#[allow(dead_code)]
-fn _keep_badge(c: &str) -> String {
-    lang_badge(c)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::asr::catalog::EMBEDDED_PACK_ID;
+
+    fn click_dip(hwnd: HWND, dpi: u32, x_dip: f32, y_dip: f32) {
+        let scale = dpi.max(96) as f32 / 96.0;
+        let x = (x_dip * scale).round() as i16 as u16 as usize;
+        let y = (y_dip * scale).round() as i16 as u16 as usize;
+        let lp = LPARAM(((y << 16) | x) as isize);
+        unsafe {
+            let _ = SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(lp));
+            let _ = SendMessageW(hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(lp));
+        }
+    }
+
+    #[test]
+    fn settings_window_switches_all_tabs_and_saves_dictionary_without_reentrancy_panic() {
+        let (tx, rx) = unbounded();
+        let cfg = UserConfig::default();
+        let dict = DictionaryConfig {
+            hotwords: vec!["TinyASR".into(), "Словоток".into()],
+            ..Default::default()
+        };
+        let win = SettingsWindow::create(
+            cfg.clone(),
+            dict.clone(),
+            vec![EMBEDDED_PACK_ID.into()],
+            vec![
+                (EMBEDDED_PACK_ID.into(), "ru".into()),
+                (EMBEDDED_PACK_ID.into(), "en".into()),
+            ],
+            vec![HistoryItem {
+                id: 1,
+                text: "Тестовая запись.".into(),
+                created_at_unix_ms: 1_700_000_000_000,
+                language: Some("ru".into()),
+            }],
+            tx,
+        )
+        .expect("create settings window");
+
+        // Bug 1 regression: show() previously borrowed Ref + borrow_mut() and aborted!
+        win.show(&cfg);
+        win.show_tab(&cfg, SettingsTab::Dictionary);
+        win.show_tab(&cfg, SettingsTab::Languages);
+        win.show_tab(&cfg, SettingsTab::History);
+        win.show_tab(&cfg, SettingsTab::Dictation);
+
+        let dpi = unsafe { GetDpiForWindow(win.hwnd()).max(96) };
+        let tabs = segmented_rects(tab_bar_rect(), 4);
+
+        // Реальные Win32-клики по всем 4 вкладкам (включая «Словарь» -> WM_CTLCOLOREDIT)
+        for tab_rect in [tabs[1], tabs[2], tabs[3], tabs[2]] {
+            click_dip(
+                win.hwnd(),
+                dpi,
+                (tab_rect.left + tab_rect.right) * 0.5,
+                (tab_rect.top + tab_rect.bottom) * 0.5,
+            );
+        }
+
+        // Обновление словаря, пакетов и истории + сообщения Win32
+        win.set_dictionary(&dict, Some("ok".into()));
+        win.set_installed_packs(
+            vec![EMBEDDED_PACK_ID.into()],
+            vec![(EMBEDDED_PACK_ID.into(), "ru".into())],
+        );
+        win.set_pack_download_progress("fr-de", 42);
+        win.finish_pack_download("fr-de", None);
+
+        unsafe {
+            let _ = SendMessageW(win.hwnd(), WM_PAINT, Some(WPARAM(0)), Some(LPARAM(0)));
+            let _ = SendMessageW(
+                win.hwnd(),
+                WM_SIZE,
+                Some(WPARAM(0)),
+                Some(LPARAM(((600usize << 16) | 600usize) as isize)),
+            );
+            let _ = SendMessageW(win.hwnd(), WM_SETTINGCHANGE, Some(WPARAM(0)), Some(LPARAM(0)));
+            let _ = SendMessageW(
+                win.hwnd(),
+                WM_MOUSEWHEEL,
+                Some(WPARAM((120i16 as u16 as usize) << 16)),
+                Some(LPARAM(0)),
+            );
+        }
+
+        // Клик по переключателю Context Biasing, бусту и кнопке «Сохранить словарь»
+        let (card_top, _, seg_boost, _, _, _, _, _, btn_save) = t2_rects();
+        click_dip(win.hwnd(), dpi, card_top.left + 40.0, card_top.top + 18.0);
+        let b2 = segmented_rects(seg_boost, 3)[2];
+        click_dip(
+            win.hwnd(),
+            dpi,
+            (b2.left + b2.right) * 0.5,
+            (b2.top + b2.bottom) * 0.5,
+        );
+        click_dip(
+            win.hwnd(),
+            dpi,
+            (btn_save.left + btn_save.right) * 0.5,
+            (btn_save.top + btn_save.bottom) * 0.5,
+        );
+
+        let mut saved_dict = None;
+        while let Ok(act) = rx.try_recv() {
+            if let SettingsAction::DictionaryUpdated(d) = act {
+                saved_dict = Some(d);
+            }
+        }
+        let saved = saved_dict.expect("DictionaryUpdated emitted");
+        assert!(!saved.context_enabled);
+        assert!((saved.context_score - 1.8).abs() < 1e-4);
+        assert_eq!(saved.hotwords, vec!["TinyASR", "Словоток"]);
+        win.hide();
+    }
 }

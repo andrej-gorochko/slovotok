@@ -50,6 +50,7 @@ impl LanguageDetector {
 /// Прогрессивный трекер автоопределения языка во время живой диктовки.
 pub struct AutoLidTracker {
     audio: Vec<f32>,
+    voiced_samples: usize,
     next_checkpoint: usize,
     locked: bool,
     current_lang: String,
@@ -60,6 +61,7 @@ impl AutoLidTracker {
     pub fn new(initial_lang: String, candidates: Vec<String>) -> Self {
         Self {
             audio: Vec::with_capacity(32_000),
+            voiced_samples: 0,
             next_checkpoint: 0,
             locked: candidates.len() <= 1,
             current_lang: initial_lang,
@@ -89,6 +91,16 @@ impl AutoLidTracker {
         let take = if room > 0 {
             let n = samples.len().min(room);
             self.audio.extend_from_slice(&samples[..n]);
+            let rms = {
+                let sum_sq: f32 = samples[..n].iter().map(|s| s * s).sum();
+                (sum_sq / n as f32).sqrt()
+            };
+            // Тишина в начале фразы не должна тратить ранние чекпоинты tinylid.
+            if rms > 0.008 {
+                self.voiced_samples = self.voiced_samples.saturating_add(n);
+            } else {
+                self.voiced_samples = self.voiced_samples.saturating_add(n / 8);
+            }
             n
         } else {
             0
@@ -97,7 +109,7 @@ impl AutoLidTracker {
         let mut switch = None;
         while self.next_checkpoint < LID_CHECKPOINTS.len() {
             let (at_samples, threshold) = LID_CHECKPOINTS[self.next_checkpoint];
-            if self.audio.len() < at_samples {
+            if self.voiced_samples < at_samples {
                 break;
             }
             self.next_checkpoint += 1;

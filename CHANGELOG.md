@@ -1,5 +1,17 @@
 # История изменений (Changelog)
 
+## [1.0.1] - 2026-12-28
+
+### Исправлено
+- **Критическое падение при нажатии на вкладки «Словарь» / «Языки» и при повторном открытии настроек (`src/ui/windows/settings.rs`, `src/ui/windows/import.rs`):** устранена реентрантность `RefCell` (`BorrowMutError`, приводившая к `panic = "abort"`): все синхронные Win32-вызовы (`ShowWindow`, `SetWindowPos`, `SetWindowTextW`, `TrackPopupMenu`, `SendMessageW`) вынесены строго за пределы `borrow()` / `borrow_mut()`; обработчики `wnd_proc` защищены через `try_borrow` / `try_borrow_mut`.
+- **Потеря изменений тумблера Context Biasing и силы буста:** переключение «Усиление терминов» и уровня усиления в словаре теперь сразу сохраняет актуальный текст полей и отправляет `SettingsAction::DictionaryUpdated`.
+- **Ошибка живой печати (`LiveTyper`) на фразах длиннее 360 символов (`src/asr/worker.rs`):** `SessionState::current_text` теперь возвращает полный текст фразы (оверлей сам обрезает отображаемый хвост), чтобы `LiveTyper` не отправлял массовые `VK_BACK`.
+- **Синхронизация языка и пакета (`src/app/coordinator.rs`):** переключение языка/режима из трея синхронизирует UI настроек и активный пакет; при выборе пакета без текущего фиксированного языка режим автоматически переводится в `Auto (tinylid)`.
+- **Автоопределение языка при тишине в начале записи (`src/asr/lid.rs`):** `AutoLidTracker` отсчитывает чекпоинты по энергии речи (`voiced_samples`), не тратя ранние проверки на тишину.
+- **Обновление шрифта дочерних полей при смене DPI (`src/ui/windows/settings.rs`):** при `WM_DPICHANGED` корректно пересоздаётся шрифт полей фильтра/словаря.
+- **CI (Rust 1.101 Clippy):** исправлены `useless_conversion` (`settings.rs`) и `chunks_exact_to_as_chunks` (`paste/imp/tests.rs`).
+- **Регрессионные Win32 UI-тесты:** добавлен автоматический тест переключения всех 4 вкладок, `WM_CTLCOLOREDIT`, `WM_PAINT`, `WM_SIZE`, `WM_SETTINGCHANGE`, `WM_MOUSEWHEEL` и сохранения словаря.
+
 ## [1.0.0] - 2026-12-28
 
 Форк **Dictor (`sefga/dictor-tinyasr` v0.3.2, commit `38d9f6d`)** с ребрендингом в **«Словоток» (`slovotok`)** (автор модификаций: `andrej-gorochko`, лицензия `GPL-3.0-or-later`).

@@ -1,6 +1,6 @@
 [package]
 name = "slovotok"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Словоток — офлайн голосовой ввод и расшифровка аудио на Rust (tinyasr v10, 75 языков, tinylid, tinypar, живая печать и словарь)"

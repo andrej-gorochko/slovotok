@@ -388,18 +388,9 @@ impl SessionState {
     }
 
     fn current_text(&self, dict: &DictionaryConfig) -> String {
-        let start = self
-            .committed
-            .char_indices()
-            .rev()
-            .nth(360)
-            .map_or(0, |(idx, _)| idx);
-        let raw = compose_with_prefix(
-            &self.committed[start..],
-            self.has_committed,
-            &self.open,
-            &self.tail,
-        );
+        // Возвращаем полный текст фразы: LiveTyper сравнивает весь префикс,
+        // а OverlayWindow сам подрезает отображаемый хвост до 125 символов.
+        let raw = compose_with_prefix(&self.committed, self.has_committed, &self.open, &self.tail);
         apply_replacements(&raw, &dict.replacements)
     }
 
