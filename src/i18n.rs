@@ -152,10 +152,10 @@ fn detect_os_language() -> ResolvedUiLanguage {
 #[cfg(not(target_os = "windows"))]
 fn detect_os_language() -> ResolvedUiLanguage {
     for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(val) = std::env::var(var) {
-            if let Some(lang) = UiLanguage::parse_locale_tag(&val) {
-                return lang;
-            }
+        if let Ok(val) = std::env::var(var)
+            && let Some(lang) = UiLanguage::parse_locale_tag(&val)
+        {
+            return lang;
         }
     }
     ResolvedUiLanguage::En
