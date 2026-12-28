@@ -14,7 +14,7 @@ mod imp {
 
     use crate::ui::WM_APP_SHOW_SETTINGS;
 
-    pub const CONTROLLER_WINDOW_CLASS: &str = "TinyASRDesktopControllerWnd";
+    pub const CONTROLLER_WINDOW_CLASS: &str = "SlovotokControllerWnd";
 
     pub struct SingleInstanceGuard {
         handle: HANDLE,
@@ -41,10 +41,10 @@ mod imp {
 
     /// Проверяет, запущен ли уже экземпляр приложения; при наличии — просит его показать окно настроек.
     pub fn acquire_or_notify_existing() -> Result<InstanceCheck, String> {
-        let name = wide_null("Local\\TinyASRDesktopSingleInstance");
+        let name = wide_null("Local\\SlovotokSingleInstance");
         unsafe {
             let handle = CreateMutexW(None, false, PCWSTR(name.as_ptr()))
-                .map_err(|error| format!("Не удалось проверить запуск Диктора. {error}"))?;
+                .map_err(|error| format!("Не удалось проверить запуск Словотока. {error}"))?;
 
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 let class_w = wide_null(CONTROLLER_WINDOW_CLASS);

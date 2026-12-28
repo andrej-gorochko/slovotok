@@ -1,12 +1,14 @@
 # Rust build artifacts
 /target/
-/dist/*
-!/dist/dictor.exe
+/dist/
+/release-assets/
+/release-win/
 *.rs.bk
 *.rlib
 *.pdb
 
-# Temporary downloads
+# Downloaded model archives (fetched by scripts/fetch-models.ps1)
+/assets/models/*.gz
 /assets/models/*.tmp
 
 # OS / IDE / Agent local files

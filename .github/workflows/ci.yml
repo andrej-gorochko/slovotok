@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [main]
   pull_request:
-    branches: [master]
+    branches: [main]
 
 jobs:
   windows:
@@ -16,6 +16,9 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Fetch TinyASR v10 base models
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\fetch-models.ps1
       - name: Check
         run: cargo check --all-targets --locked
       - name: Clippy
@@ -27,50 +30,9 @@ jobs:
       - name: Verify PE binary exists
         shell: pwsh
         run: |
-          $bin = Get-Item "target\release\dictor.exe"
-          Write-Host "Built dictor.exe ($($bin.Length) bytes)"
+          $bin = Get-Item "target\release\slovotok.exe"
+          Write-Host "Built slovotok.exe ($($bin.Length) bytes)"
       - uses: actions/upload-artifact@v4
         with:
-          name: dictor-windows-x64
-          path: target/release/dictor.exe
-
-  macos:
-    name: macOS (Apple Silicon arm64)
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-      - name: Check
-        run: cargo check --all-targets --locked
-      - name: Clippy
-        run: cargo clippy --no-deps --all-targets --locked -- -D warnings
-      - name: Test (release)
-        run: cargo test --release --locked
-      - name: Import macOS signing certificate (optional)
-        env:
-          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
-          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
-          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
-        run: bash scripts/ci-macos-signing.sh setup
-      - name: Build and package Dictor.app
-        run: bash scripts/build-macos-app.sh --target aarch64-apple-darwin --package
-      - name: Cleanup macOS signing keychain
-        if: always()
-        run: bash scripts/ci-macos-signing.sh cleanup
-      - name: Verify architecture and system-only dylibs
-        run: |
-          lipo -archs dist/Dictor.app/Contents/MacOS/dictor | grep -qx "arm64"
-          if otool -L dist/Dictor.app/Contents/MacOS/dictor | tail -n +2 | grep -vE '^[[:space:]]+(/System/Library/|/usr/lib/)'; then
-            echo "Found unexpected non-system dylib dependency!" >&2
-            exit 1
-          fi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dictor-macos-arm64
-          path: |
-            dist/Dictor-macos-arm64.zip
-            dist/Dictor-macos-arm64.dmg
+          name: slovotok-windows-x64
+          path: target/release/slovotok.exe

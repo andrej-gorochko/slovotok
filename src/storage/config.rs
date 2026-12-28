@@ -4,45 +4,57 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::asr::catalog::EMBEDDED_PACK_ID;
 use crate::hotkey::binding::{HotkeyBinding, TriggerMode};
 use crate::storage::paths;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum LanguageMode {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InsertMode {
+    #[default]
+    PasteOnFinish,
+    LiveTyping,
+}
+
+impl InsertMode {
+    pub fn label_ru(self) -> &'static str {
+        match self {
+            InsertMode::PasteOnFinish => "Вставка по завершении",
+            InsertMode::LiveTyping => "Печать на лету",
+        }
+    }
+
+    pub fn all() -> [InsertMode; 2] {
+        [InsertMode::PasteOnFinish, InsertMode::LiveTyping]
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LanguagePreference {
+    #[default]
+    Auto,
+    Fixed(String),
+}
+
+impl LanguagePreference {
+    pub fn is_auto(&self) -> bool {
+        matches!(self, LanguagePreference::Auto)
+    }
+
+    pub fn fixed_lang(&self) -> Option<&str> {
+        match self {
+            LanguagePreference::Auto => None,
+            LanguagePreference::Fixed(code) => Some(code.as_str()),
+        }
+    }
+}
+
+/// Устаревшее поле из старых конфигов Dictor — используется только для миграции при загрузке.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+enum LegacyLanguageMode {
     #[serde(alias = "AutoAll", alias = "Uk")]
     Auto,
     Ru,
     En,
-}
-
-impl LanguageMode {
-    /// Коды языков, передаваемые в `tinyasr::Session::new`.
-    pub fn tinyasr_langs(self) -> &'static [&'static str] {
-        match self {
-            LanguageMode::Auto => &["ru", "en"],
-            LanguageMode::Ru => &["ru"],
-            LanguageMode::En => &["en"],
-        }
-    }
-
-    pub fn start_lang(self) -> &'static str {
-        match self {
-            LanguageMode::Auto | LanguageMode::Ru => "ru",
-            LanguageMode::En => "en",
-        }
-    }
-
-    pub fn label_ru(self) -> &'static str {
-        match self {
-            LanguageMode::Auto => "Авто (RU + EN)",
-            LanguageMode::Ru => "Русский (RU)",
-            LanguageMode::En => "English (EN)",
-        }
-    }
-
-    pub fn all() -> [LanguageMode; 3] {
-        [LanguageMode::Auto, LanguageMode::Ru, LanguageMode::En]
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,42 +66,74 @@ pub struct UserConfig {
     pub trigger_mode: TriggerMode,
     pub hold_threshold_ms: u32,
     pub input_device_id: Option<String>,
-    pub language_mode: LanguageMode,
+    pub insert_mode: InsertMode,
+    pub active_pack_id: String,
+    pub language_preference: LanguagePreference,
+    pub auto_detect_all_packs: bool,
+    pub enable_paragraphing: bool,
     pub show_live_text: bool,
     pub sound_cues: bool,
     pub autostart: bool,
     pub persist_history: bool,
     pub auto_check_updates: bool,
     pub last_update_check_unix_ms: u64,
+    #[serde(skip_serializing, rename = "language_mode")]
+    legacy_language_mode: Option<LegacyLanguageMode>,
 }
 
 impl Default for UserConfig {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: 2,
             first_run_completed: false,
             hotkey: HotkeyBinding::default(),
             trigger_mode: TriggerMode::Hybrid,
             hold_threshold_ms: 300,
             input_device_id: None,
-            language_mode: LanguageMode::Auto,
+            insert_mode: InsertMode::PasteOnFinish,
+            active_pack_id: EMBEDDED_PACK_ID.to_string(),
+            language_preference: LanguagePreference::Auto,
+            auto_detect_all_packs: true,
+            enable_paragraphing: true,
             show_live_text: true,
             sound_cues: true,
             autostart: false,
             persist_history: true,
-            auto_check_updates: true,
+            // В форке отключаем автообновление из upstream, чтобы бинарник не перезаписался оригинальным dictor.exe.
+            auto_check_updates: false,
             last_update_check_unix_ms: 0,
+            legacy_language_mode: None,
         }
     }
 }
 
 impl UserConfig {
     pub fn sanitized(mut self) -> Self {
-        self.version = 1;
+        if let Some(legacy) = self.legacy_language_mode.take()
+            && self.version < 2
+        {
+            self.language_preference = match legacy {
+                LegacyLanguageMode::Auto => LanguagePreference::Auto,
+                LegacyLanguageMode::Ru => LanguagePreference::Fixed("ru".into()),
+                LegacyLanguageMode::En => LanguagePreference::Fixed("en".into()),
+            };
+        }
+        self.version = 2;
         self.hold_threshold_ms = self.hold_threshold_ms.clamp(150, 1000);
         self.hotkey = self.hotkey.normalized();
         if !self.hotkey.is_valid() {
             self.hotkey = HotkeyBinding::default();
+        }
+        if self.active_pack_id.trim().is_empty() {
+            self.active_pack_id = EMBEDDED_PACK_ID.to_string();
+        }
+        if let LanguagePreference::Fixed(code) = &mut self.language_preference {
+            let trimmed = code.trim();
+            if trimmed.is_empty() {
+                self.language_preference = LanguagePreference::Auto;
+            } else {
+                *code = trimmed.to_string();
+            }
         }
         self
     }
@@ -134,7 +178,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir()
-            .join(format!("tinyasr_test_{nanos}"))
+            .join(format!("slovotok_test_{nanos}"))
             .join(name)
     }
 
@@ -142,6 +186,7 @@ mod tests {
     fn defaults_and_sanitization() {
         let cfg = UserConfig {
             hold_threshold_ms: 20,
+            active_pack_id: "   ".into(),
             hotkey: HotkeyBinding {
                 modifiers: vec![],
                 key: None,
@@ -152,6 +197,8 @@ mod tests {
         assert_eq!(s.hold_threshold_ms, 150);
         assert_eq!(s.hotkey, HotkeyBinding::default());
         assert_eq!(s.trigger_mode, TriggerMode::Hybrid);
+        assert_eq!(s.active_pack_id, EMBEDDED_PACK_ID);
+        assert!(!s.auto_check_updates);
     }
 
     #[test]
@@ -159,12 +206,13 @@ mod tests {
         let path = temp_path("config.json");
         let mut cfg = UserConfig {
             first_run_completed: true,
-            language_mode: LanguageMode::Ru,
+            language_preference: LanguagePreference::Fixed("ru".into()),
+            insert_mode: InsertMode::LiveTyping,
             sound_cues: false,
             ..Default::default()
         };
         cfg.save_to(&path).expect("save config");
-        cfg.language_mode = LanguageMode::En;
+        cfg.language_preference = LanguagePreference::Fixed("en".into());
         cfg.save_to(&path).expect("replace config");
 
         let loaded = UserConfig::load_from(&path);
@@ -174,28 +222,16 @@ mod tests {
     }
 
     #[test]
-    fn older_language_preferences_keep_the_other_settings() {
-        for language in ["Uk", "AutoAll"] {
-            let json = format!(
-                r#"{{"language_mode":"{language}","sound_cues":false,"first_run_completed":true}}"#
-            );
-            let config: UserConfig = serde_json::from_str(&json).unwrap();
-            assert_eq!(config.language_mode, LanguageMode::Auto);
-            assert!(!config.sound_cues);
-            assert!(config.first_run_completed);
-        }
-        assert_eq!(LanguageMode::Auto.tinyasr_langs(), &["ru", "en"]);
-        assert_eq!(LanguageMode::Ru.tinyasr_langs(), &["ru"]);
-        assert_eq!(LanguageMode::En.tinyasr_langs(), &["en"]);
-    }
+    fn migrates_legacy_language_mode() {
+        let json_ru = r#"{"version":1,"language_mode":"Ru","sound_cues":false,"first_run_completed":true}"#;
+        let cfg: UserConfig = serde_json::from_str(json_ru).unwrap();
+        let cfg = cfg.sanitized();
+        assert_eq!(cfg.language_preference, LanguagePreference::Fixed("ru".into()));
+        assert!(!cfg.sound_cues);
+        assert!(cfg.first_run_completed);
 
-    #[test]
-    fn older_config_without_update_fields_defaults_safely() {
-        let json = r#"{"first_run_completed":true,"sound_cues":false}"#;
-        let config: UserConfig = serde_json::from_str(json).expect("deserialize old config");
-        assert!(config.auto_check_updates);
-        assert_eq!(config.last_update_check_unix_ms, 0);
-        assert!(config.first_run_completed);
-        assert!(!config.sound_cues);
+        let json_auto = r#"{"version":1,"language_mode":"AutoAll"}"#;
+        let cfg: UserConfig = serde_json::from_str(json_auto).unwrap();
+        assert_eq!(cfg.sanitized().language_preference, LanguagePreference::Auto);
     }
 }

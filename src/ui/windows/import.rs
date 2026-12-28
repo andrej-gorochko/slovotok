@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crossbeam_channel::Sender;
-use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
 use windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget;
 use windows::Win32::Graphics::Gdi::{
@@ -16,19 +16,21 @@ use windows::Win32::Graphics::Gdi::{
     HFONT, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SetBkColor, SetTextColor,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Controls::Dialogs::{
     CommDlgExtendedError, GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY,
     OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB};
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CREATESTRUCTW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, ES_AUTOVSCROLL,
-    ES_MULTILINE, ES_READONLY, GWLP_USERDATA, GetWindowLongPtrW, HMENU, RegisterClassExW, SW_HIDE,
-    SW_SHOW, SWP_NOMOVE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_CREATE,
+    AppendMenuW, CREATESTRUCTW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    DestroyMenu, DestroyWindow, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA,
+    GetCursorPos, GetWindowLongPtrW, HMENU, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
+    RegisterClassExW, SW_HIDE, SW_SHOW, SWP_NOMOVE, SWP_NOZORDER, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_RETURNCMD,
+    TPM_TOPALIGN, TrackPopupMenu, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_CREATE,
     WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_SETFONT,
     WM_SETTINGCHANGE, WM_SIZE, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
@@ -40,28 +42,32 @@ use windows::core::{PCWSTR, PWSTR, w};
 use super::canvas::{
     ButtonStyle, CanvasResources, IconKind, RectF, apply_dwm_window_theme, d2d_color,
     detect_windows_theme, draw_button, draw_card, draw_dropzone, draw_icon, draw_progress_bar,
-    draw_segmented, draw_text, request_mouse_leave, scaled_window_size, segmented_rects,
+    draw_selector, draw_text, request_mouse_leave, scaled_window_size,
 };
-use crate::storage::config::LanguageMode;
-use crate::ui::theme::{ImportLayoutMetrics, ThemePalette, language_segment_label};
+use crate::asr::catalog::{lang_badge, lang_label_with_code};
+use crate::asr::worker::FileTranscriptionResult;
+use crate::storage::config::LanguagePreference;
+use crate::ui::theme::{ImportLayoutMetrics, ThemePalette};
 
-const TITLE: PCWSTR = w!("Диктор — Распознавание файла");
+const TITLE: PCWSTR = w!("Словоток — Распознавание файла");
 
 pub enum ImportAction {
     Choose,
     Drop(Result<PathBuf, String>),
     Cancel,
     Copy,
-    Save,
+    SaveTxt,
+    SaveSrt,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ImportControlId {
     ChooseBtn,
-    LangSeg(usize),
+    LangDropdown,
     CancelBtn,
     CopyBtn,
-    SaveBtn,
+    SaveTxtBtn,
+    SaveSrtBtn,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -69,7 +75,7 @@ struct ImportLayout {
     card_top: RectF,
     drop_zone: RectF,
     btn_choose: RectF,
-    seg_lang: RectF,
+    lang_dropdown: RectF,
     btn_cancel: RectF,
     progress_bar: RectF,
     status_label: RectF,
@@ -77,21 +83,22 @@ struct ImportLayout {
     edit_frame: RectF,
     edit_inner: RectF,
     btn_copy: RectF,
-    btn_save: RectF,
+    btn_save_srt: RectF,
+    btn_save_txt: RectF,
 }
 
 fn compute_import_layout() -> ImportLayout {
     let w = ImportLayoutMetrics::WIDTH;
     let pad = ImportLayoutMetrics::PAD_X;
-    let cw = w - pad * 2.0; // 558.0
+    let cw = w - pad * 2.0;
     let inner_x = pad + 12.0;
-    let inner_w = cw - 24.0; // 534.0
+    let inner_w = cw - 24.0;
 
     ImportLayout {
         card_top: RectF::xywh(pad, 14.0, cw, 154.0),
         drop_zone: RectF::xywh(inner_x, 26.0, inner_w, 60.0),
         btn_choose: RectF::xywh(inner_x + inner_w - 142.0, 40.0, 130.0, 32.0),
-        seg_lang: RectF::xywh(inner_x + 52.0, 96.0, 210.0, 30.0),
+        lang_dropdown: RectF::xywh(inner_x + 48.0, 96.0, 260.0, 30.0),
         btn_cancel: RectF::xywh(inner_x + inner_w - 110.0, 96.0, 110.0, 30.0),
         progress_bar: RectF::xywh(inner_x, 134.0, inner_w, 4.0),
         status_label: RectF::xywh(inner_x, 142.0, inner_w, 18.0),
@@ -99,8 +106,9 @@ fn compute_import_layout() -> ImportLayout {
         card_result: RectF::xywh(pad, 180.0, cw, 262.0),
         edit_frame: RectF::xywh(inner_x, 210.0, inner_w, 176.0),
         edit_inner: RectF::xywh(inner_x + 8.0, 216.0, inner_w - 16.0, 164.0),
-        btn_copy: RectF::xywh(inner_x + inner_w - 274.0, 398.0, 126.0, 32.0),
-        btn_save: RectF::xywh(inner_x + inner_w - 140.0, 398.0, 140.0, 32.0),
+        btn_copy: RectF::xywh(inner_x + inner_w - 404.0, 398.0, 122.0, 32.0),
+        btn_save_srt: RectF::xywh(inner_x + inner_w - 274.0, 398.0, 130.0, 32.0),
+        btn_save_txt: RectF::xywh(inner_x + inner_w - 136.0, 398.0, 136.0, 32.0),
     }
 }
 
@@ -108,10 +116,8 @@ fn hit_test_import(layout: &ImportLayout, x: f32, y: f32) -> Option<ImportContro
     if layout.btn_choose.contains(x, y) {
         return Some(ImportControlId::ChooseBtn);
     }
-    for (idx, seg) in segmented_rects(layout.seg_lang, 3).into_iter().enumerate() {
-        if seg.contains(x, y) {
-            return Some(ImportControlId::LangSeg(idx));
-        }
+    if layout.lang_dropdown.contains(x, y) {
+        return Some(ImportControlId::LangDropdown);
     }
     if layout.btn_cancel.contains(x, y) {
         return Some(ImportControlId::CancelBtn);
@@ -119,18 +125,22 @@ fn hit_test_import(layout: &ImportLayout, x: f32, y: f32) -> Option<ImportContro
     if layout.btn_copy.contains(x, y) {
         return Some(ImportControlId::CopyBtn);
     }
-    if layout.btn_save.contains(x, y) {
-        return Some(ImportControlId::SaveBtn);
+    if layout.btn_save_srt.contains(x, y) {
+        return Some(ImportControlId::SaveSrtBtn);
+    }
+    if layout.btn_save_txt.contains(x, y) {
+        return Some(ImportControlId::SaveTxtBtn);
     }
     None
 }
 
-const IMPORT_FOCUS_ORDER: [ImportControlId; 5] = [
+const IMPORT_FOCUS_ORDER: [ImportControlId; 6] = [
     ImportControlId::ChooseBtn,
-    ImportControlId::LangSeg(0),
+    ImportControlId::LangDropdown,
     ImportControlId::CancelBtn,
     ImportControlId::CopyBtn,
-    ImportControlId::SaveBtn,
+    ImportControlId::SaveSrtBtn,
+    ImportControlId::SaveTxtBtn,
 ];
 
 struct ImportState {
@@ -145,10 +155,13 @@ struct ImportState {
     edit_brush: HBRUSH,
     actions: Sender<ImportAction>,
 
-    language: LanguageMode,
+    language: LanguagePreference,
+    installed_langs: Vec<(String, String)>,
+    detected_lang: Option<String>,
     status_text: String,
     progress_pct: u8,
     text: String,
+    srt: String,
     busy: bool,
     hovered: Option<ImportControlId>,
     pressed: Option<ImportControlId>,
@@ -217,7 +230,7 @@ impl ImportWindow {
             let instance = GetModuleHandleW(None)
                 .map_err(|error| error.to_string())?
                 .into();
-            let class = w!("DictorFileImport");
+            let class = w!("SlovotokFileImport");
             let icon = crate::ui::icon::app_icon(instance);
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -243,10 +256,17 @@ impl ImportWindow {
                 edit_font: HFONT::default(),
                 edit_brush: HBRUSH::default(),
                 actions,
-                language: LanguageMode::Auto,
+                language: LanguagePreference::Auto,
+                installed_langs: vec![
+                    ("en-ru-uk".into(), "en".into()),
+                    ("en-ru-uk".into(), "ru".into()),
+                    ("en-ru-uk".into(), "uk".into()),
+                ],
+                detected_lang: None,
                 status_text: "Ожидает аудиофайл".to_string(),
                 progress_pct: 0,
                 text: String::new(),
+                srt: String::new(),
                 busy: false,
                 hovered: None,
                 pressed: None,
@@ -284,7 +304,13 @@ impl ImportWindow {
         self.hwnd
     }
 
-    pub fn show(&self, language: LanguageMode) {
+    pub fn set_installed_languages(&self, langs: Vec<(String, String)>) {
+        let mut st = self.state.borrow_mut();
+        st.installed_langs = langs;
+        st.invalidate();
+    }
+
+    pub fn show(&self, language: LanguagePreference) {
         {
             let mut st = self.state.borrow_mut();
             if !st.busy {
@@ -298,8 +324,8 @@ impl ImportWindow {
         }
     }
 
-    pub fn language(&self) -> LanguageMode {
-        self.state.borrow().language
+    pub fn language(&self) -> LanguagePreference {
+        self.state.borrow().language.clone()
     }
 
     pub fn set_busy(&mut self, busy: bool) {
@@ -320,14 +346,19 @@ impl ImportWindow {
         st.invalidate();
     }
 
-    pub fn finish(&mut self, result: Result<Option<String>, String>) {
+    pub fn finish(&mut self, result: Result<Option<FileTranscriptionResult>, String>) {
         let text_to_set = {
             let mut st = self.state.borrow_mut();
             match result {
-                Ok(Some(text)) if !text.trim().is_empty() => {
-                    st.text = text;
+                Ok(Some(res)) if !res.text.trim().is_empty() => {
+                    st.text = res.text;
+                    st.srt = res.srt;
+                    st.detected_lang = Some(res.language.clone());
                     st.progress_pct = 100;
-                    st.status_text = "Готово. Текст можно скопировать или сохранить.".to_string();
+                    st.status_text = format!(
+                        "Готово [{}]. Можно скопировать или сохранить TXT/SRT.",
+                        lang_badge(&res.language)
+                    );
                     Some(st.text.replace('\n', "\r\n"))
                 }
                 Ok(Some(_)) => {
@@ -356,7 +387,7 @@ impl ImportWindow {
     }
 
     pub fn choose(&self) -> Result<Option<PathBuf>, String> {
-        file_dialog(self.hwnd, false)
+        file_dialog(self.hwnd, SaveKind::Open)
     }
 
     pub fn copy(&self) -> Result<(), String> {
@@ -367,15 +398,27 @@ impl ImportWindow {
         crate::clipboard::paste::copy_text_to_clipboard(&text)
     }
 
-    pub fn save(&self) -> Result<bool, String> {
+    pub fn save_txt(&self) -> Result<bool, String> {
         let text = self.state.borrow().text.clone();
         if text.is_empty() {
             return Ok(false);
         }
-        let Some(path) = file_dialog(self.hwnd, true)? else {
+        let Some(path) = file_dialog(self.hwnd, SaveKind::Txt)? else {
             return Ok(false);
         };
-        save_transcript(&path, &text)?;
+        save_with_ext(&path, &text, "txt")?;
+        Ok(true)
+    }
+
+    pub fn save_srt(&self) -> Result<bool, String> {
+        let srt = self.state.borrow().srt.clone();
+        if srt.is_empty() {
+            return Ok(false);
+        }
+        let Some(path) = file_dialog(self.hwnd, SaveKind::Srt)? else {
+            return Ok(false);
+        };
+        save_with_ext(&path, &srt, "srt")?;
         Ok(true)
     }
 }
@@ -386,6 +429,13 @@ impl Drop for ImportWindow {
             let _ = DestroyWindow(self.hwnd);
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum SaveKind {
+    Open,
+    Txt,
+    Srt,
 }
 
 fn create_edit_font(dpi: u32) -> HFONT {
@@ -411,6 +461,65 @@ fn create_edit_font(dpi: u32) -> HFONT {
     }
 }
 
+fn show_lang_popup(st: &mut ImportState) {
+    if st.busy {
+        return;
+    }
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else {
+            return;
+        };
+        let auto_w = wide("Авто (tinylid)");
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING
+                | if st.language.is_auto() {
+                    MF_CHECKED
+                } else {
+                    MF_UNCHECKED
+                },
+            1,
+            PCWSTR(auto_w.as_ptr()),
+        );
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        for (idx, (_, code)) in st.installed_langs.iter().enumerate() {
+            let checked = st
+                .language
+                .fixed_lang()
+                .is_some_and(|f| f.eq_ignore_ascii_case(code));
+            let label = wide(&lang_label_with_code(code));
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED },
+                100 + idx,
+                PCWSTR(label.as_ptr()),
+            );
+        }
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(st.hwnd);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD,
+            pt.x,
+            pt.y,
+            Some(0),
+            st.hwnd,
+            None,
+        );
+        let _ = DestroyMenu(menu);
+        let chosen = cmd.0 as usize;
+        if chosen == 1 {
+            st.language = LanguagePreference::Auto;
+            st.invalidate();
+        } else if chosen >= 100 && chosen - 100 < st.installed_langs.len() {
+            let code = st.installed_langs[chosen - 100].1.clone();
+            st.language = LanguagePreference::Fixed(code);
+            st.invalidate();
+        }
+    }
+}
+
 fn paint_import(st: &mut ImportState) {
     if st.rt.is_none() {
         let Ok(rt) = st.res.create_hwnd_target(st.hwnd, st.dpi as f32) else {
@@ -430,7 +539,6 @@ fn paint_import(st: &mut ImportState) {
         rt.BeginDraw();
         rt.Clear(Some(&d2d_color(p.window_bg)));
 
-        // Верхняя карточка: Drop-зона, выбор языка, отмена и прогресс
         draw_card(rt, l.card_top, ImportLayoutMetrics::CARD_RADIUS, &p);
         draw_dropzone(rt, res, l.drop_zone, false, &p);
 
@@ -452,9 +560,9 @@ fn paint_import(st: &mut ImportState) {
         );
         draw_text(
             rt,
-            "Поддержка WAV, MP3, M4A, OGG, FLAC, OPUS, WEBM",
+            "WAV, MP3, M4A, OGG, FLAC, OPUS, WEBM (tinylid + tinypar)",
             &res.fmt_caption,
-            RectF::xywh(l.drop_zone.left + 48.0, l.drop_zone.top + 31.0, 324.0, 18.0),
+            RectF::xywh(l.drop_zone.left + 48.0, l.drop_zone.top + 31.0, 336.0, 18.0),
             p.text_secondary,
         );
         draw_button(
@@ -474,31 +582,25 @@ fn paint_import(st: &mut ImportState) {
             rt,
             "Язык",
             &res.fmt_body,
-            RectF::xywh(l.card_top.left + 12.0, l.seg_lang.top, 48.0, l.seg_lang.height()),
+            RectF::xywh(
+                l.card_top.left + 12.0,
+                l.lang_dropdown.top,
+                44.0,
+                l.lang_dropdown.height(),
+            ),
             p.text_secondary,
         );
-        let lang_labels = [
-            language_segment_label(LanguageMode::Auto),
-            language_segment_label(LanguageMode::Ru),
-            language_segment_label(LanguageMode::En),
-        ];
-        let lang_idx = LanguageMode::all()
-            .iter()
-            .position(|&m| m == st.language)
-            .unwrap_or(0);
-        let hovered_lang = match st.hovered {
-            Some(ImportControlId::LangSeg(i)) => Some(i),
-            _ => None,
+        let lang_label = match &st.language {
+            LanguagePreference::Auto => "Авто (tinylid)".to_string(),
+            LanguagePreference::Fixed(code) => lang_label_with_code(code),
         };
-        draw_segmented(
+        draw_selector(
             rt,
             res,
-            l.seg_lang,
-            &lang_labels,
-            lang_idx,
-            hovered_lang,
-            matches!(st.focused, Some(ImportControlId::LangSeg(_))),
-            st.busy,
+            l.lang_dropdown,
+            &lang_label,
+            st.hovered == Some(ImportControlId::LangDropdown),
+            st.focused == Some(ImportControlId::LangDropdown),
             &p,
         );
         draw_button(
@@ -523,13 +625,21 @@ fn paint_import(st: &mut ImportState) {
             p.text_secondary,
         );
 
-        // Нижняя карточка: результат
         draw_card(rt, l.card_result, ImportLayoutMetrics::CARD_RADIUS, &p);
+        let header = match &st.detected_lang {
+            Some(code) => format!("РАСПОЗНАННЫЙ ТЕКСТ · {}", lang_badge(code)),
+            None => "РАСПОЗНАННЫЙ ТЕКСТ".to_string(),
+        };
         draw_text(
             rt,
-            "РАСПОЗНАННЫЙ ТЕКСТ",
+            &header,
             &res.fmt_section,
-            RectF::xywh(l.card_result.left + 12.0, l.card_result.top + 10.0, 250.0, 16.0),
+            RectF::xywh(
+                l.card_result.left + 12.0,
+                l.card_result.top + 10.0,
+                320.0,
+                16.0,
+            ),
             p.text_secondary,
         );
 
@@ -543,6 +653,7 @@ fn paint_import(st: &mut ImportState) {
         }
 
         let has_text = !st.text.is_empty();
+        let has_srt = !st.srt.is_empty();
         draw_button(
             rt,
             res,
@@ -558,11 +669,23 @@ fn paint_import(st: &mut ImportState) {
         draw_button(
             rt,
             res,
-            l.btn_save,
-            "Сохранить TXT…",
+            l.btn_save_srt,
+            "Сохранить SRT",
+            ButtonStyle::Secondary,
+            st.hovered == Some(ImportControlId::SaveSrtBtn),
+            st.focused == Some(ImportControlId::SaveSrtBtn),
+            !has_srt,
+            Some(IconKind::Save),
+            &p,
+        );
+        draw_button(
+            rt,
+            res,
+            l.btn_save_txt,
+            "Сохранить TXT",
             ButtonStyle::Primary,
-            st.hovered == Some(ImportControlId::SaveBtn),
-            st.focused == Some(ImportControlId::SaveBtn),
+            st.hovered == Some(ImportControlId::SaveTxtBtn),
+            st.focused == Some(ImportControlId::SaveTxtBtn),
             !has_text,
             Some(IconKind::Save),
             &p,
@@ -580,22 +703,18 @@ fn activate_import_control(st: &mut ImportState, id: ImportControlId) {
         ImportControlId::ChooseBtn if !st.busy => {
             let _ = st.actions.send(ImportAction::Choose);
         }
-        ImportControlId::LangSeg(idx) if !st.busy => {
-            if let Some(&lang) = LanguageMode::all().get(idx)
-                && st.language != lang
-            {
-                st.language = lang;
-                st.invalidate();
-            }
-        }
+        ImportControlId::LangDropdown if !st.busy => show_lang_popup(st),
         ImportControlId::CancelBtn if st.busy => {
             let _ = st.actions.send(ImportAction::Cancel);
         }
         ImportControlId::CopyBtn if !st.text.is_empty() => {
             let _ = st.actions.send(ImportAction::Copy);
         }
-        ImportControlId::SaveBtn if !st.text.is_empty() => {
-            let _ = st.actions.send(ImportAction::Save);
+        ImportControlId::SaveSrtBtn if !st.srt.is_empty() => {
+            let _ = st.actions.send(ImportAction::SaveSrt);
+        }
+        ImportControlId::SaveTxtBtn if !st.text.is_empty() => {
+            let _ = st.actions.send(ImportAction::SaveTxt);
         }
         _ => {}
     }
@@ -605,26 +724,34 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn file_dialog(hwnd: HWND, save: bool) -> Result<Option<PathBuf>, String> {
+fn file_dialog(hwnd: HWND, kind: SaveKind) -> Result<Option<PathBuf>, String> {
     let mut buffer = vec![0u16; 32768];
-    let filter = if save {
-        w!("Текст (*.txt)\0*.txt\0")
-    } else {
-        w!(
-            "Аудиофайлы\0*.wav;*.wave;*.mp3;*.m4a;*.mp4;*.aac;*.adts;*.opus;*.ogg;*.oga;*.flac;*.aif;*.aiff;*.aifc;*.caf;*.webm;*.mkv\0Все файлы\0*.*\0"
-        )
+    let (filter, default_ext, save) = match kind {
+        SaveKind::Open => (
+            w!(
+                "Аудиофайлы\0*.wav;*.wave;*.mp3;*.m4a;*.mp4;*.aac;*.adts;*.opus;*.ogg;*.oga;*.flac;*.aif;*.aiff;*.aifc;*.caf;*.webm;*.mkv\0Все файлы\0*.*\0"
+            ),
+            PCWSTR::null(),
+            false,
+        ),
+        SaveKind::Txt => {
+            let initial = wide("Расшифровка.txt");
+            buffer[..initial.len()].copy_from_slice(&initial);
+            (w!("Текст (*.txt)\0*.txt\0"), w!("txt"), true)
+        }
+        SaveKind::Srt => {
+            let initial = wide("Субтитры.srt");
+            buffer[..initial.len()].copy_from_slice(&initial);
+            (w!("Субтитры (*.srt)\0*.srt\0"), w!("srt"), true)
+        }
     };
-    if save {
-        let initial = wide("Расшифровка.txt");
-        buffer[..initial.len()].copy_from_slice(&initial);
-    }
     let mut dialog = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: hwnd,
         lpstrFilter: filter,
         lpstrFile: PWSTR(buffer.as_mut_ptr()),
         nMaxFile: buffer.len() as u32,
-        lpstrDefExt: if save { w!("txt") } else { PCWSTR::null() },
+        lpstrDefExt: default_ext,
         Flags: OFN_NOCHANGEDIR
             | OFN_PATHMUSTEXIST
             | if save {
@@ -656,12 +783,12 @@ fn file_dialog(hwnd: HWND, save: bool) -> Result<Option<PathBuf>, String> {
     }
 }
 
-fn save_transcript(path: &Path, text: &str) -> Result<(), String> {
+fn save_with_ext(path: &Path, text: &str, ext: &str) -> Result<(), String> {
     if !path
         .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
     {
-        return Err("Для результата выберите имя с расширением .txt.".into());
+        return Err(format!("Для результата выберите имя с расширением .{ext}."));
     }
     let mut file = OpenOptions::new()
         .write(true)
@@ -669,14 +796,14 @@ fn save_transcript(path: &Path, text: &str) -> Result<(), String> {
         .open(path)
         .map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
-                "Файл уже существует. Выберите другое имя для TXT.".into()
+                format!("Файл уже существует. Выберите другое имя для .{ext}.")
             } else {
-                format!("Не удалось создать TXT: {error}")
+                format!("Не удалось создать .{ext}: {error}")
             }
         })?;
     file.write_all(text.as_bytes())
         .and_then(|()| file.sync_all())
-        .map_err(|error| format!("Не удалось записать TXT: {error}"))
+        .map_err(|error| format!("Не удалось записать .{ext}: {error}"))
 }
 
 pub(super) fn dropped_file(wparam: WPARAM) -> Result<PathBuf, String> {
@@ -912,9 +1039,11 @@ unsafe extern "system" fn window_proc(
                     let vk = wparam.0 as u16;
                     if vk == VK_TAB.0 {
                         let shift = (GetKeyState(VK_SHIFT.0 as i32) & (0x8000u16 as i16)) != 0;
-                        let cur = st
-                            .focused
-                            .and_then(|f| IMPORT_FOCUS_ORDER.iter().position(|x| std::mem::discriminant(x) == std::mem::discriminant(&f)));
+                        let cur = st.focused.and_then(|f| {
+                            IMPORT_FOCUS_ORDER
+                                .iter()
+                                .position(|x| std::mem::discriminant(x) == std::mem::discriminant(&f))
+                        });
                         let next_idx = match (cur, shift) {
                             (None, false) => 0,
                             (None, true) => IMPORT_FOCUS_ORDER.len() - 1,
@@ -925,22 +1054,10 @@ unsafe extern "system" fn window_proc(
                         st.focused = Some(IMPORT_FOCUS_ORDER[next_idx]);
                         st.invalidate();
                         return LRESULT(0);
-                    } else if vk == VK_SPACE.0 || vk == VK_RETURN.0 {
-                        if let Some(fid) = st.focused {
-                            activate_import_control(&mut st, fid);
-                            return LRESULT(0);
-                        }
-                    } else if (vk == VK_LEFT.0 || vk == VK_RIGHT.0)
-                        && matches!(st.focused, Some(ImportControlId::LangSeg(_)))
-                        && !st.busy
+                    } else if (vk == VK_SPACE.0 || vk == VK_RETURN.0)
+                        && let Some(fid) = st.focused
                     {
-                        let delta: isize = if vk == VK_RIGHT.0 { 1 } else { -1 };
-                        let cur = LanguageMode::all()
-                            .iter()
-                            .position(|&l| l == st.language)
-                            .unwrap_or(0) as isize;
-                        let next = (cur + delta).rem_euclid(3) as usize;
-                        activate_import_control(&mut st, ImportControlId::LangSeg(next));
+                        activate_import_control(&mut st, fid);
                         return LRESULT(0);
                     }
                 }
@@ -1015,16 +1132,22 @@ mod tests {
         let l = compute_import_layout();
         assert!(l.card_top.bottom < l.card_result.top);
         assert!(l.card_result.bottom < ImportLayoutMetrics::HEIGHT);
-        assert!(l.btn_save.bottom <= ImportLayoutMetrics::HEIGHT - 12.0);
-
-        let choose_cx = (l.btn_choose.left + l.btn_choose.right) * 0.5;
-        let choose_cy = (l.btn_choose.top + l.btn_choose.bottom) * 0.5;
-        assert_eq!(hit_test_import(&l, choose_cx, choose_cy), Some(ImportControlId::ChooseBtn));
-
-        let lang_segs = segmented_rects(l.seg_lang, 3);
+        assert!(l.btn_save_txt.bottom <= ImportLayoutMetrics::HEIGHT - 12.0);
         assert_eq!(
-            hit_test_import(&l, (lang_segs[2].left + lang_segs[2].right) * 0.5, (lang_segs[2].top + lang_segs[2].bottom) * 0.5),
-            Some(ImportControlId::LangSeg(2))
+            hit_test_import(
+                &l,
+                (l.btn_choose.left + l.btn_choose.right) * 0.5,
+                (l.btn_choose.top + l.btn_choose.bottom) * 0.5
+            ),
+            Some(ImportControlId::ChooseBtn)
+        );
+        assert_eq!(
+            hit_test_import(
+                &l,
+                (l.lang_dropdown.left + l.lang_dropdown.right) * 0.5,
+                (l.lang_dropdown.top + l.lang_dropdown.bottom) * 0.5
+            ),
+            Some(ImportControlId::LangDropdown)
         );
         assert_eq!(hit_test_import(&l, 1.0, 1.0), None);
     }
@@ -1053,11 +1176,14 @@ mod tests {
     }
 
     #[test]
-    fn save_txt_preserves_an_existing_file() {
-        let path = std::env::temp_dir().join(format!("dictor-utf8-{}.txt", std::process::id()));
-        save_transcript(&path, "Привет, мир!").unwrap();
-        assert!(save_transcript(&path, "replacement").is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Привет, мир!");
-        std::fs::remove_file(path).unwrap();
+    fn save_txt_and_srt_preserve_existing_files() {
+        let txt = std::env::temp_dir().join(format!("slovotok-utf8-{}.txt", std::process::id()));
+        let srt = std::env::temp_dir().join(format!("slovotok-utf8-{}.srt", std::process::id()));
+        save_with_ext(&txt, "Привет, мир!", "txt").unwrap();
+        assert!(save_with_ext(&txt, "replacement", "txt").is_err());
+        assert_eq!(std::fs::read_to_string(&txt).unwrap(), "Привет, мир!");
+        save_with_ext(&srt, "1\n00:00:00,000 --> 00:00:01,000\nПривет\n", "srt").unwrap();
+        let _ = std::fs::remove_file(txt);
+        let _ = std::fs::remove_file(srt);
     }
 }

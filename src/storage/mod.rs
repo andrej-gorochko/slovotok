@@ -1,5 +1,6 @@
 pub mod autostart;
 pub mod config;
+pub mod dictionary;
 pub mod draft;
 pub mod history;
 pub mod logger;

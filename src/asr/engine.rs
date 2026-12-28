@@ -1,9 +1,14 @@
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use tinyasr::{Files, Models};
 
-use crate::asr::assets::decompress_embedded_models;
+use crate::asr::assets::{decompress_embedded_models, ensure_aux_files_on_disk};
+use crate::asr::catalog::EMBEDDED_PACK_ID;
+use crate::asr::lid::LanguageDetector;
+use crate::asr::model_manager::pack_tzf_path;
+use crate::storage::paths;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AsrCpuProfile {
@@ -48,33 +53,136 @@ impl AsrCpuProfile {
     }
 }
 
+struct CachedPack {
+    pack_id: String,
+    para_enabled: bool,
+    models: Arc<Models>,
+}
+
 #[derive(Clone)]
 pub struct AsrEngine {
-    models: Arc<Models>,
+    embedded_para: Arc<Models>,
+    embedded_plain: Arc<Mutex<Option<Arc<Models>>>>,
+    external_cache: Arc<Mutex<Option<CachedPack>>>,
+    embedded_asr_bytes: Arc<Vec<u8>>,
+    embedded_vad_bytes: Arc<Vec<u8>>,
+    lid: LanguageDetector,
+    models_dir: PathBuf,
+    vad_path: PathBuf,
+    para_path: PathBuf,
     cpu_profile: AsrCpuProfile,
 }
 
 impl AsrEngine {
-    /// Загружает встроенные в `.exe` модели `en-ru-uk` и `Silero VAD` в память.
+    /// Загружает встроенные в `.exe` модели `en-ru-uk`, `Silero VAD`, `tinylid` и `tinypar`.
     pub fn load_embedded() -> Result<Self, String> {
         let bytes = decompress_embedded_models()?;
+        let cpu_profile = AsrCpuProfile::detect();
+
         let mut models = Models::load(Files {
             asr: &bytes.asr,
             vad: &bytes.vad,
         })
         .map_err(|e| format!("Ошибка инициализации tinyasr: {e}"))?;
-
-        let cpu_profile = AsrCpuProfile::detect();
+        models
+            .set_para(Some(&bytes.para))
+            .map_err(|e| format!("Ошибка инициализации tinypar: {e}"))?;
         models.set_threads(cpu_profile.threads);
 
+        let lid = LanguageDetector::load(&bytes.lid, &bytes.vad, cpu_profile.threads)?;
+
+        let models_dir = paths::models_dir()
+            .unwrap_or_else(|_| std::env::temp_dir().join("Slovotok").join("models"));
+        let (vad_path, para_path) =
+            ensure_aux_files_on_disk(&models_dir, &bytes.vad, &bytes.para)?;
+
         Ok(Self {
-            models: Arc::new(models),
+            embedded_para: Arc::new(models),
+            embedded_plain: Arc::new(Mutex::new(None)),
+            external_cache: Arc::new(Mutex::new(None)),
+            embedded_asr_bytes: Arc::new(bytes.asr),
+            embedded_vad_bytes: Arc::new(bytes.vad),
+            lid,
+            models_dir,
+            vad_path,
+            para_path,
             cpu_profile,
         })
     }
 
+    /// Возвращает встроенный пакет `en-ru-uk` с `tinypar`.
     pub fn models(&self) -> &Arc<Models> {
-        &self.models
+        &self.embedded_para
+    }
+
+    /// Возвращает `Arc<Models>` для любого установленного пакета (встроенного или скачанного).
+    pub fn models_for_pack(
+        &self,
+        pack_id: &str,
+        enable_paragraphing: bool,
+    ) -> Result<Arc<Models>, String> {
+        if pack_id == EMBEDDED_PACK_ID {
+            if enable_paragraphing {
+                return Ok(self.embedded_para.clone());
+            }
+            let mut plain = self.embedded_plain.lock().unwrap();
+            if let Some(m) = plain.as_ref() {
+                return Ok(m.clone());
+            }
+            let mut models = Models::load(Files {
+                asr: &self.embedded_asr_bytes,
+                vad: &self.embedded_vad_bytes,
+            })
+            .map_err(|e| format!("Ошибка инициализации tinyasr: {e}"))?;
+            models.set_threads(self.cpu_profile.threads);
+            let arc = Arc::new(models);
+            *plain = Some(arc.clone());
+            return Ok(arc);
+        }
+
+        let mut cache = self.external_cache.lock().unwrap();
+        if let Some(entry) = cache.as_ref()
+            && entry.pack_id == pack_id
+            && entry.para_enabled == enable_paragraphing
+        {
+            return Ok(entry.models.clone());
+        }
+
+        let tzf_path = pack_tzf_path(&self.models_dir, pack_id);
+        let mut models = Models::load_file(&tzf_path, &self.vad_path)
+            .map_err(|e| format!("Не удалось загрузить пакет {pack_id}: {e}"))?;
+        if enable_paragraphing {
+            models
+                .set_para_file(Some(&self.para_path))
+                .map_err(|e| format!("Ошибка подключения tinypar к {pack_id}: {e}"))?;
+        }
+        models.set_threads(self.cpu_profile.threads);
+        let arc = Arc::new(models);
+        *cache = Some(CachedPack {
+            pack_id: pack_id.to_string(),
+            para_enabled: enable_paragraphing,
+            models: arc.clone(),
+        });
+        Ok(arc)
+    }
+
+    pub fn evict_cached_pack(&self, pack_id: &str) {
+        let mut cache = self.external_cache.lock().unwrap();
+        if cache.as_ref().is_some_and(|c| c.pack_id == pack_id) {
+            *cache = None;
+        }
+    }
+
+    pub fn lid(&self) -> &LanguageDetector {
+        &self.lid
+    }
+
+    pub fn models_dir(&self) -> &Path {
+        &self.models_dir
+    }
+
+    pub fn vad_path(&self) -> &Path {
+        &self.vad_path
     }
 
     pub fn cpu_profile(&self) -> AsrCpuProfile {

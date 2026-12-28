@@ -35,7 +35,7 @@ use windows::core::PCWSTR;
 
 use crate::ui::theme::OverlayWaveState;
 
-const OVERLAY_CLASS: &str = "TinyASRDesktopOverlayPill";
+const OVERLAY_CLASS: &str = "SlovotokOverlayPill";
 const TOPMOST_REFRESH_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +54,7 @@ pub struct OverlayModel {
     pub level_rms: f32,
     pub live_text: String,
     pub show_live_text: bool,
+    pub detected_language: Option<String>,
 }
 
 impl Default for OverlayModel {
@@ -63,6 +64,7 @@ impl Default for OverlayModel {
             level_rms: 0.0,
             live_text: String::new(),
             show_live_text: true,
+            detected_language: None,
         }
     }
 }
@@ -443,11 +445,72 @@ impl OverlayWindow {
                         self.dc_target.FillRoundedRectangle(&bar, &bar_brush);
                     }
 
+                    // Компактная плашка языка справа (если не компактное сообщение)
+                    let badge_label = self
+                        .model
+                        .detected_language
+                        .as_deref()
+                        .map(crate::asr::catalog::lang_badge)
+                        .unwrap_or_else(|| "AUTO".to_string());
+                    let show_badge = !status_message && !compact;
+                    let text_right = if show_badge {
+                        let badge_w = if badge_label.len() > 3 { 48.0 } else { 36.0 };
+                        let badge_rect = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: dip_w - 16.0 - badge_w,
+                                top: dip_h * 0.5 - 11.0,
+                                right: dip_w - 16.0,
+                                bottom: dip_h * 0.5 + 11.0,
+                            },
+                            radiusX: 6.0,
+                            radiusY: 6.0,
+                        };
+                        if let (Ok(badge_bg), Ok(badge_fg)) = (
+                            self.dc_target.CreateSolidColorBrush(
+                                &D2D1_COLOR_F {
+                                    r: 0.20,
+                                    g: 0.78,
+                                    b: 0.62,
+                                    a: 0.22,
+                                },
+                                None,
+                            ),
+                            self.dc_target.CreateSolidColorBrush(
+                                &D2D1_COLOR_F {
+                                    r: 0.52,
+                                    g: 0.94,
+                                    b: 0.80,
+                                    a: 1.0,
+                                },
+                                None,
+                            ),
+                        ) {
+                            self.dc_target.FillRoundedRectangle(&badge_rect, &badge_bg);
+                            let bw: Vec<u16> = badge_label.encode_utf16().collect();
+                            let prev_align = self.hint_format.GetTextAlignment();
+                            let _ = self.hint_format.SetTextAlignment(
+                                windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER,
+                            );
+                            self.dc_target.DrawText(
+                                &bw,
+                                &self.hint_format,
+                                &badge_rect.rect,
+                                &badge_fg,
+                                windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                            let _ = self.hint_format.SetTextAlignment(prev_align);
+                        }
+                        dip_w - 24.0 - badge_w
+                    } else {
+                        dip_w - 20.0
+                    };
+
                     // Текстовая область справа
                     let text_rect = D2D_RECT_F {
                         left: 84.0,
                         top: 8.0,
-                        right: dip_w - 20.0,
+                        right: text_right,
                         bottom: dip_h - 8.0,
                     };
 

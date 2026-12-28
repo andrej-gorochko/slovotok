@@ -843,6 +843,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
+name = "slovotok"
+version = "1.0.0"
+dependencies = [
+ "block2",
+ "cpal",
+ "crossbeam-channel",
+ "dispatch2",
+ "embed-resource",
+ "flate2",
+ "hound",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation",
+ "serde",
+ "serde_json",
+ "symphonia",
+ "symphonia-opus",
+ "tinyasr",
+ "windows 0.61.3",
+]
+
+[[package]]
 name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1110,31 +1135,6 @@ dependencies = [
 [[package]]
 name = "tinyasr"
 version = "0.1.0"
-
-[[package]]
-name = "tinyasr-desktop"
-version = "0.3.2"
-dependencies = [
- "block2",
- "cpal",
- "crossbeam-channel",
- "dispatch2",
- "embed-resource",
- "flate2",
- "hound",
- "libc",
- "objc2",
- "objc2-app-kit",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-foundation",
- "serde",
- "serde_json",
- "symphonia",
- "symphonia-opus",
- "tinyasr",
- "windows 0.61.3",
-]
 
 [[package]]
 name = "toml"

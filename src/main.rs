@@ -1,17 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use tinyasr_desktop::app::coordinator::run_application;
-use tinyasr_desktop::app::single_instance::{InstanceCheck, acquire_or_notify_existing};
-use tinyasr_desktop::asr::engine::AsrEngine;
-use tinyasr_desktop::update::apply::{run_apply_update_mode, run_cleanup_update_mode};
-use tinyasr_desktop::update::{UpdateCliMode, parse_cli_mode};
+use slovotok::app::coordinator::run_application;
+use slovotok::app::single_instance::{InstanceCheck, acquire_or_notify_existing};
+use slovotok::asr::engine::AsrEngine;
+use slovotok::update::apply::{run_apply_update_mode, run_cleanup_update_mode};
+use slovotok::update::{UpdateCliMode, parse_cli_mode};
 
 #[cfg(target_os = "windows")]
 fn show_error_box(msg: &str) {
     use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
     use windows::core::PCWSTR;
 
-    let title: Vec<u16> = "Диктор — Ошибка"
+    let title: Vec<u16> = "Словоток — Ошибка"
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
@@ -32,11 +32,11 @@ fn show_error_box(msg: &str) {
     use objc2_app_kit::{NSAlert, NSAlertStyle};
     use objc2_foundation::NSString;
 
-    eprintln!("Диктор — Ошибка: {msg}");
+    eprintln!("Словоток — Ошибка: {msg}");
     if let Some(mtm) = MainThreadMarker::new() {
         let alert = NSAlert::new(mtm);
         alert.setAlertStyle(NSAlertStyle::Critical);
-        alert.setMessageText(&NSString::from_str("Диктор — Ошибка"));
+        alert.setMessageText(&NSString::from_str("Словоток — Ошибка"));
         alert.setInformativeText(&NSString::from_str(msg));
         alert.runModal();
     }
@@ -44,7 +44,7 @@ fn show_error_box(msg: &str) {
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn show_error_box(msg: &str) {
-    eprintln!("Диктор — Ошибка: {msg}");
+    eprintln!("Словоток — Ошибка: {msg}");
 }
 
 fn main() {

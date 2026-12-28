@@ -1,12 +1,12 @@
 use std::fs;
 use std::path::PathBuf;
 
-use tinyasr_desktop::storage::config::UserConfig;
-use tinyasr_desktop::storage::paths;
-use tinyasr_desktop::update::apply::{
+use slovotok::storage::config::UserConfig;
+use slovotok::storage::paths;
+use slovotok::update::apply::{
     apply_and_verify_with_launcher, cleanup_artifacts, is_dir_writable, swap_file_with_backup,
 };
-use tinyasr_desktop::update::{
+use slovotok::update::{
     ReleaseTarget, SemVer, UpdateCliMode, UpdateStatus, build_release_target, is_check_due,
     parse_cli_mode, parse_release_tag_from_url, parse_semver, parse_sha256sums,
 };
@@ -124,7 +124,7 @@ fn update_policy_and_ui_status_contracts_hold() {
 
     let old_cfg: UserConfig =
         serde_json::from_str(r#"{"first_run_completed":true}"#).expect("old cfg");
-    assert!(old_cfg.auto_check_updates);
+    assert!(!old_cfg.auto_check_updates);
     assert_eq!(old_cfg.last_update_check_unix_ms, 0);
 
     assert!(!is_check_due(false, 0, 10_000_000_000));
@@ -183,7 +183,7 @@ fn update_policy_and_ui_status_contracts_hold() {
 #[ignore = "требует сетевого доступа к github.com"]
 fn live_github_winhttp_check_and_checksums_smoke() {
     use std::sync::atomic::AtomicBool;
-    use tinyasr_desktop::update::{REPO_URL, build_release_target, current_asset_name, transport};
+    use slovotok::update::{REPO_URL, build_release_target, current_asset_name, transport};
 
     let (tag, ver) =
         transport::resolve_latest_tag(&format!("{REPO_URL}/releases/latest")).expect("resolve tag");

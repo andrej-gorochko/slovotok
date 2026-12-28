@@ -20,7 +20,7 @@ pub use windows::import::{ImportAction, ImportWindow};
 #[cfg(target_os = "windows")]
 pub use windows::overlay::{OverlayModel, OverlayPhase, OverlayWindow};
 #[cfg(target_os = "windows")]
-pub use windows::settings::{HOTKEY_CAPTURE_RX, SettingsAction, SettingsWindow};
+pub use windows::settings::{HOTKEY_CAPTURE_RX, SettingsAction, SettingsTab, SettingsWindow};
 #[cfg(target_os = "windows")]
 pub use windows::tray::{TrayAction, TrayController};
 #[cfg(target_os = "windows")]

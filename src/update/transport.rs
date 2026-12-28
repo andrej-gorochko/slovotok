@@ -139,7 +139,7 @@ mod imp {
     }
 
     fn open_winhttp_session() -> Result<WinHttpHandle, String> {
-        let agent = wide_null(concat!("dictor-updater/", env!("CARGO_PKG_VERSION")));
+        let agent = wide_null(concat!("slovotok/", env!("CARGO_PKG_VERSION")));
         let mut ptr = unsafe {
             WinHttpOpen(
                 PCWSTR(agent.as_ptr()),
@@ -559,7 +559,7 @@ mod imp {
     use super::{parse_release_tag_from_url, split_https_url};
     use crate::update::SemVer;
 
-    const UA: &str = concat!("dictor-updater/", env!("CARGO_PKG_VERSION"));
+    const UA: &str = concat!("slovotok/", env!("CARGO_PKG_VERSION"));
 
     pub fn resolve_latest_tag(url: &str) -> Result<(String, SemVer), String> {
         let _ = split_https_url(url)?;

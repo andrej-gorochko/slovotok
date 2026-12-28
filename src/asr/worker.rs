@@ -8,9 +8,15 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
 use tinyasr::{Event, Models, Options, Session, Word};
 
+use crate::asr::catalog::{EMBEDDED_PACK_ID, find_pack, pack_for_lang};
 use crate::asr::engine::AsrEngine;
+pub use crate::asr::file::FileTranscriptionResult;
 use crate::asr::formatting::{append_words, compose_with_prefix};
-use crate::storage::config::LanguageMode;
+use crate::asr::lid::AutoLidTracker;
+use crate::asr::model_manager::{installed_languages, installed_pack_ids};
+use crate::asr::postprocess::apply_replacements;
+use crate::storage::config::LanguagePreference;
+use crate::storage::dictionary::DictionaryConfig;
 use crate::storage::draft::DraftSession;
 use crate::storage::logger::{LogLevel, log_event};
 use crate::storage::recordings::{Recording, RecordingReader};
@@ -18,12 +24,12 @@ use crate::storage::recordings::{Recording, RecordingReader};
 pub enum AsrCommand {
     TranscribeFile {
         path: PathBuf,
-        language: LanguageMode,
+        language: LanguagePreference,
         cancel: Arc<AtomicBool>,
     },
     StartSession {
         session_id: u64,
-        language_mode: LanguageMode,
+        language_pref: LanguagePreference,
         cancel_flag: Arc<AtomicBool>,
         recording: Arc<Recording>,
         draft_path: Option<PathBuf>,
@@ -35,16 +41,24 @@ pub enum AsrCommand {
         session_id: u64,
         draft_path: Option<PathBuf>,
     },
+    UpdateDictionary(DictionaryConfig),
+    UpdateRuntimeSettings {
+        active_pack_id: String,
+        auto_detect_all_packs: bool,
+        enable_paragraphing: bool,
+    },
+    EvictPack(String),
     Shutdown,
 }
 
 #[derive(Clone, Debug)]
 pub enum AsrUiEvent {
     FileProgress(u32),
-    FileFinished(Result<Option<String>, String>),
+    FileFinished(Result<Option<FileTranscriptionResult>, String>),
     Partial {
         session_id: u64,
         text: String,
+        language: Option<String>,
     },
     Completed {
         session_id: u64,
@@ -63,7 +77,7 @@ pub enum AsrUiEvent {
 enum DictationCommand {
     StartSession {
         session_id: u64,
-        language_mode: LanguageMode,
+        language_pref: LanguagePreference,
         cancel_flag: Arc<AtomicBool>,
         recording: Arc<Recording>,
         draft_path: Option<PathBuf>,
@@ -75,16 +89,37 @@ enum DictationCommand {
         session_id: u64,
         draft_path: Option<PathBuf>,
     },
+    UpdateDictionary(DictionaryConfig),
+    UpdateRuntimeSettings {
+        active_pack_id: String,
+        auto_detect_all_packs: bool,
+        enable_paragraphing: bool,
+    },
+    EvictPack(String),
     Shutdown,
 }
 
 enum ImportCommand {
     TranscribeFile {
         path: PathBuf,
-        language: LanguageMode,
+        language: LanguagePreference,
         cancel: Arc<AtomicBool>,
     },
+    UpdateDictionary(DictionaryConfig),
+    UpdateRuntimeSettings {
+        active_pack_id: String,
+        auto_detect_all_packs: bool,
+        enable_paragraphing: bool,
+    },
     Shutdown,
+}
+
+#[derive(Clone)]
+struct RuntimeConfig {
+    active_pack_id: String,
+    auto_detect_all_packs: bool,
+    enable_paragraphing: bool,
+    dictionary: DictionaryConfig,
 }
 
 pub struct AsrWorkerHandle {
@@ -97,31 +132,50 @@ pub struct AsrWorkerHandle {
 }
 
 impl AsrWorkerHandle {
-    pub fn spawn(engine: AsrEngine, event_callback: Box<dyn Fn(AsrUiEvent) + Send + Sync>) -> Self {
-        let models = engine.models().clone();
+    pub fn spawn(
+        engine: AsrEngine,
+        active_pack_id: String,
+        auto_detect_all_packs: bool,
+        enable_paragraphing: bool,
+        dictionary: DictionaryConfig,
+        event_callback: Box<dyn Fn(AsrUiEvent) + Send + Sync>,
+    ) -> Self {
         let low_cpu = engine.cpu_profile().low_cpu;
         let emit: Arc<dyn Fn(AsrUiEvent) + Send + Sync> = Arc::from(event_callback);
         let import_busy = Arc::new(AtomicBool::new(false));
+        let runtime = RuntimeConfig {
+            active_pack_id,
+            auto_detect_all_packs,
+            enable_paragraphing,
+            dictionary,
+        };
 
         let (dictation_tx, dictation_rx) = unbounded::<DictationCommand>();
-        let dictation_models = models.clone();
-        let dictation_emit = emit.clone();
+        let dict_engine = engine.clone();
+        let dict_emit = emit.clone();
+        let dict_runtime = runtime.clone();
         let dictation_join = thread::Builder::new()
-            .name("tinyasr-dictation".to_string())
+            .name("slovotok-dictation".to_string())
             .spawn(move || {
-                run_dictation_loop(dictation_models, low_cpu, dictation_rx, dictation_emit);
+                run_dictation_loop(dict_engine, low_cpu, dict_runtime, dictation_rx, dict_emit);
             })
-            .expect("spawn tinyasr dictation worker thread");
+            .expect("spawn slovotok dictation worker thread");
 
         let (import_tx, import_rx) = unbounded::<ImportCommand>();
         let import_emit = emit.clone();
         let import_busy_worker = import_busy.clone();
         let import_join = thread::Builder::new()
-            .name("tinyasr-import".to_string())
+            .name("slovotok-import".to_string())
             .spawn(move || {
-                run_import_loop(models, low_cpu, import_rx, import_busy_worker, import_emit);
+                run_import_loop(
+                    engine,
+                    runtime,
+                    import_rx,
+                    import_busy_worker,
+                    import_emit,
+                );
             })
-            .expect("spawn tinyasr import worker thread");
+            .expect("spawn slovotok import worker thread");
 
         Self {
             dictation_tx,
@@ -168,14 +222,14 @@ impl AsrWorkerHandle {
             }
             AsrCommand::StartSession {
                 session_id,
-                language_mode,
+                language_pref,
                 cancel_flag,
                 recording,
                 draft_path,
             } => {
                 let _ = self.dictation_tx.send(DictationCommand::StartSession {
                     session_id,
-                    language_mode,
+                    language_pref,
                     cancel_flag,
                     recording,
                     draft_path,
@@ -194,6 +248,37 @@ impl AsrWorkerHandle {
                     session_id,
                     draft_path,
                 });
+            }
+            AsrCommand::UpdateDictionary(dict) => {
+                let _ = self
+                    .dictation_tx
+                    .send(DictationCommand::UpdateDictionary(dict.clone()));
+                let _ = self
+                    .import_tx
+                    .send(ImportCommand::UpdateDictionary(dict));
+            }
+            AsrCommand::UpdateRuntimeSettings {
+                active_pack_id,
+                auto_detect_all_packs,
+                enable_paragraphing,
+            } => {
+                let _ = self
+                    .dictation_tx
+                    .send(DictationCommand::UpdateRuntimeSettings {
+                        active_pack_id: active_pack_id.clone(),
+                        auto_detect_all_packs,
+                        enable_paragraphing,
+                    });
+                let _ = self
+                    .import_tx
+                    .send(ImportCommand::UpdateRuntimeSettings {
+                        active_pack_id,
+                        auto_detect_all_packs,
+                        enable_paragraphing,
+                    });
+            }
+            AsrCommand::EvictPack(pack_id) => {
+                let _ = self.dictation_tx.send(DictationCommand::EvictPack(pack_id));
             }
             AsrCommand::Shutdown => {
                 let _ = self.dictation_tx.send(DictationCommand::Shutdown);
@@ -216,9 +301,40 @@ impl Drop for AsrWorkerHandle {
     }
 }
 
-struct ActiveSession<'m> {
+pub(super) fn create_session<'m>(
+    models: &'m Models,
+    lang: &str,
+    low_cpu: bool,
+    dict: &DictionaryConfig,
+) -> Result<Session<'m>, String> {
+    let started = Instant::now();
+    let mut session = Session::new(
+        models,
+        lang,
+        Options {
+            clock: Some(Box::new(move || started.elapsed().as_secs_f64())),
+            decode_rtf: 0.1,
+            beam: tinyasr::DEFAULT_BEAM,
+            low_cpu,
+        },
+    )?;
+    let phrases = dict.effective_bias_phrases();
+    if !phrases.is_empty() {
+        let refs: Vec<&str> = phrases.iter().map(|s| s.as_str()).collect();
+        session.set_context_phrases(&refs, dict.context_score);
+    }
+    Ok(session)
+}
+
+enum SessionOutcome {
+    Done { last_lang: String },
+    Switch { new_pack_id: String, new_lang: String },
+    Shutdown,
+}
+
+struct SessionState {
     id: u64,
-    session: Session<'m>,
+    lang: String,
     committed: String,
     has_committed: bool,
     draft_path: Option<PathBuf>,
@@ -226,13 +342,22 @@ struct ActiveSession<'m> {
     next_checkpoint: Instant,
     open: Vec<Word>,
     tail: Vec<Word>,
-    last_lang: Option<String>,
     cancel_flag: Arc<AtomicBool>,
     recording: Arc<Recording>,
     reader: RecordingReader,
+    lid_tracker: Option<AutoLidTracker>,
+    /// Аудио, накопленное для перепроигрывания при горячей смене пакета/языка.
+    pending_replay: Vec<f32>,
 }
 
-impl<'m> ActiveSession<'m> {
+impl SessionState {
+    fn reset_text(&mut self) {
+        self.committed.clear();
+        self.has_committed = false;
+        self.open.clear();
+        self.tail.clear();
+    }
+
     fn apply_events(&mut self, events: Vec<Event>) -> bool {
         let mut changed = false;
         for ev in events {
@@ -243,13 +368,18 @@ impl<'m> ActiveSession<'m> {
                     self.tail.clear();
                     changed = true;
                 }
+                Event::Replace(words) => {
+                    self.committed.clear();
+                    self.has_committed = false;
+                    append_words(&mut self.committed, &mut self.has_committed, &words);
+                    self.open.clear();
+                    self.tail.clear();
+                    changed = true;
+                }
                 Event::Partial { open, tail } => {
                     self.open = open;
                     self.tail = tail;
                     changed = true;
-                }
-                Event::Language(lang) => {
-                    self.last_lang = Some(lang);
                 }
                 Event::Eou { .. } => {}
             }
@@ -257,19 +387,20 @@ impl<'m> ActiveSession<'m> {
         changed
     }
 
-    fn current_text(&self) -> String {
+    fn current_text(&self, dict: &DictionaryConfig) -> String {
         let start = self
             .committed
             .char_indices()
             .rev()
             .nth(360)
             .map_or(0, |(idx, _)| idx);
-        compose_with_prefix(
+        let raw = compose_with_prefix(
             &self.committed[start..],
             self.has_committed,
             &self.open,
             &self.tail,
-        )
+        );
+        apply_replacements(&raw, &dict.replacements)
     }
 
     fn checkpoint_draft(&mut self, force: bool) {
@@ -279,7 +410,7 @@ impl<'m> ActiveSession<'m> {
             return;
         }
         self.next_checkpoint = now + Duration::from_secs(1);
-        if DraftSession::checkpoint(path, self.id, &self.committed, self.last_lang.clone()).is_ok()
+        if DraftSession::checkpoint(path, self.id, &self.committed, Some(self.lang.clone())).is_ok()
         {
             self.draft_len = self.committed.len();
         } else {
@@ -291,18 +422,15 @@ impl<'m> ActiveSession<'m> {
         }
     }
 
-    fn advance_from_disk(&mut self) -> io::Result<Option<bool>> {
-        let Some(samples) = self.reader.read(&self.recording)? else {
-            return Ok(None);
-        };
-        let events = self.session.push(&samples);
-        Ok(Some(self.apply_events(events)))
-    }
-
-    fn report_read_failure(&self, error: io::Error, emit: &dyn Fn(AsrUiEvent)) {
+    fn report_read_failure(
+        &self,
+        error: io::Error,
+        dict: &DictionaryConfig,
+        emit: &dyn Fn(AsrUiEvent),
+    ) {
         let mut message = format!("Не удалось прочитать запись: {error}");
-        let partial =
-            compose_with_prefix(&self.committed, self.has_committed, &self.open, &self.tail);
+        let raw = compose_with_prefix(&self.committed, self.has_committed, &self.open, &self.tail);
+        let partial = apply_replacements(&raw, &dict.replacements);
         if !partial.is_empty() && self.recording.save_partial(&partial).is_ok() {
             message.push_str(". Промежуточный текст сохранён");
         }
@@ -313,23 +441,484 @@ impl<'m> ActiveSession<'m> {
     }
 }
 
-pub(super) fn speech_session(
+/// Исполняет одну сессию, безопасно заимствуя `&Models` (без self-referential struct).
+#[allow(clippy::too_many_arguments)]
+fn drive_session(
+    engine: &AsrEngine,
     models: &Models,
-    language: LanguageMode,
     low_cpu: bool,
-) -> Session<'_> {
-    let started = Instant::now();
-    Session::new(
-        models,
-        language.tinyasr_langs(),
-        Options {
-            start_lang: language.start_lang().to_string(),
-            clock: Some(Box::new(move || started.elapsed().as_secs_f64())),
-            decode_rtf: 0.1,
-            beam: tinyasr::DEFAULT_BEAM,
-            low_cpu,
-        },
-    )
+    installed: &[String],
+    runtime: &mut RuntimeConfig,
+    st: &mut SessionState,
+    rx: &Receiver<DictationCommand>,
+    emit: &dyn Fn(AsrUiEvent),
+    deferred_start: &mut Option<DictationCommand>,
+) -> SessionOutcome {
+    let mut session = match create_session(models, &st.lang, low_cpu, &runtime.dictionary) {
+        Ok(s) => s,
+        Err(err) => {
+            emit(AsrUiEvent::Failed {
+                session_id: st.id,
+                error: err,
+            });
+            return SessionOutcome::Done {
+                last_lang: st.lang.clone(),
+            };
+        }
+    };
+
+    if !st.pending_replay.is_empty() {
+        let replay = std::mem::take(&mut st.pending_replay);
+        st.reset_text();
+        let events = session.push(&replay);
+        if st.apply_events(events) {
+            emit(AsrUiEvent::Partial {
+                session_id: st.id,
+                text: st.current_text(&runtime.dictionary),
+                language: Some(st.lang.clone()),
+            });
+        }
+    }
+
+    loop {
+        let wait = if st.reader.has_samples(&st.recording) {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(15)
+        };
+        let command = match rx.recv_timeout(wait) {
+            Ok(cmd) => Some(cmd),
+            Err(RecvTimeoutError::Disconnected) => return SessionOutcome::Shutdown,
+            Err(RecvTimeoutError::Timeout) => None,
+        };
+
+        let Some(cmd) = command else {
+            if st.cancel_flag.load(Ordering::Acquire) {
+                st.checkpoint_draft(true);
+                emit(AsrUiEvent::Cancelled { session_id: st.id });
+                return SessionOutcome::Done {
+                    last_lang: st.lang.clone(),
+                };
+            }
+            match st.reader.read(&st.recording) {
+                Ok(Some(samples)) => {
+                    if let Some(tracker) = st.lid_tracker.as_mut()
+                        && let Some((new_lang, _prob, replay)) =
+                            tracker.push_and_check(engine.lid(), &samples)
+                        && let Some((pack, code)) =
+                            pack_for_lang(&new_lang, installed, Some(&runtime.active_pack_id))
+                    {
+                        st.lang = code.to_string();
+                        st.pending_replay = replay;
+                        return SessionOutcome::Switch {
+                            new_pack_id: pack.id.to_string(),
+                            new_lang: code.to_string(),
+                        };
+                    }
+                    let events = session.push(&samples);
+                    if st.apply_events(events) {
+                        emit(AsrUiEvent::Partial {
+                            session_id: st.id,
+                            text: st.current_text(&runtime.dictionary),
+                            language: Some(st.lang.clone()),
+                        });
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    st.report_read_failure(error, &runtime.dictionary, emit);
+                    return SessionOutcome::Done {
+                        last_lang: st.lang.clone(),
+                    };
+                }
+            }
+            st.checkpoint_draft(false);
+            continue;
+        };
+
+        match cmd {
+            DictationCommand::FinishSession { session_id } if session_id == st.id => {
+                // Дочитываем оставшиеся сэмплы с диска.
+                let ready = loop {
+                    if st.cancel_flag.load(Ordering::Acquire) {
+                        st.checkpoint_draft(true);
+                        emit(AsrUiEvent::Cancelled { session_id });
+                        break false;
+                    }
+                    match st.reader.read(&st.recording) {
+                        Ok(Some(samples)) => {
+                            if let Some(tracker) = st.lid_tracker.as_mut()
+                                && let Some((new_lang, _prob, replay)) =
+                                    tracker.push_and_check(engine.lid(), &samples)
+                                && let Some((pack, code)) = pack_for_lang(
+                                    &new_lang,
+                                    installed,
+                                    Some(&runtime.active_pack_id),
+                                )
+                            {
+                                st.lang = code.to_string();
+                                st.pending_replay = replay;
+                                // Повторно запустим финальную команду уже в новой модели.
+                                *deferred_start = Some(DictationCommand::FinishSession {
+                                    session_id,
+                                });
+                                return SessionOutcome::Switch {
+                                    new_pack_id: pack.id.to_string(),
+                                    new_lang: code.to_string(),
+                                };
+                            }
+                            let events = session.push(&samples);
+                            st.apply_events(events);
+                            st.checkpoint_draft(false);
+                        }
+                        Ok(None) => break true,
+                        Err(error) => {
+                            st.report_read_failure(error, &runtime.dictionary, emit);
+                            break false;
+                        }
+                    }
+                };
+                if !ready {
+                    return SessionOutcome::Done {
+                        last_lang: st.lang.clone(),
+                    };
+                }
+                // Если фраза была короткой и язык ещё не зафиксирован — финальная проверка tinylid.
+                if let Some(tracker) = st.lid_tracker.as_mut()
+                    && let Some((new_lang, _prob, replay)) = tracker.finish_check(engine.lid())
+                    && let Some((pack, code)) =
+                        pack_for_lang(&new_lang, installed, Some(&runtime.active_pack_id))
+                {
+                    st.lang = code.to_string();
+                    st.pending_replay = replay;
+                    *deferred_start = Some(DictationCommand::FinishSession { session_id });
+                    return SessionOutcome::Switch {
+                        new_pack_id: pack.id.to_string(),
+                        new_lang: code.to_string(),
+                    };
+                }
+
+                let events = session.finish();
+                st.apply_events(events);
+                st.checkpoint_draft(true);
+                let final_text =
+                    apply_replacements(&st.committed, &runtime.dictionary.replacements);
+                emit(AsrUiEvent::Completed {
+                    session_id,
+                    text: final_text,
+                    language: Some(st.lang.clone()),
+                });
+                return SessionOutcome::Done {
+                    last_lang: st.lang.clone(),
+                };
+            }
+            DictationCommand::CancelSession {
+                session_id,
+                draft_path,
+            } => {
+                if session_id == st.id {
+                    emit(AsrUiEvent::Cancelled { session_id });
+                    if let Some(path) = draft_path {
+                        let _ = DraftSession::clear(&path);
+                    }
+                    return SessionOutcome::Done {
+                        last_lang: st.lang.clone(),
+                    };
+                }
+            }
+            DictationCommand::StartSession { .. } => {
+                *deferred_start = Some(cmd);
+                return SessionOutcome::Done {
+                    last_lang: st.lang.clone(),
+                };
+            }
+            DictationCommand::UpdateDictionary(dict) => {
+                runtime.dictionary = dict;
+            }
+            DictationCommand::UpdateRuntimeSettings {
+                active_pack_id,
+                auto_detect_all_packs,
+                enable_paragraphing,
+            } => {
+                runtime.active_pack_id = active_pack_id;
+                runtime.auto_detect_all_packs = auto_detect_all_packs;
+                runtime.enable_paragraphing = enable_paragraphing;
+            }
+            DictationCommand::EvictPack(pack_id) => {
+                engine.evict_cached_pack(&pack_id);
+            }
+            DictationCommand::FinishSession { .. } => {}
+            DictationCommand::Shutdown => return SessionOutcome::Shutdown,
+        }
+    }
+}
+
+fn run_dictation_loop(
+    engine: AsrEngine,
+    low_cpu: bool,
+    mut runtime: RuntimeConfig,
+    rx: Receiver<DictationCommand>,
+    emit: Arc<dyn Fn(AsrUiEvent) + Send + Sync>,
+) {
+    thread_priority::prefer_interactive();
+    let mut last_detected_lang = "ru".to_string();
+    let mut deferred: Option<DictationCommand> = None;
+
+    loop {
+        let cmd = match deferred.take() {
+            Some(c) => c,
+            None => match rx.recv() {
+                Ok(c) => c,
+                Err(_) => break,
+            },
+        };
+
+        match cmd {
+            DictationCommand::StartSession {
+                session_id,
+                language_pref,
+                cancel_flag,
+                recording,
+                draft_path,
+            } => {
+                if cancel_flag.load(Ordering::Acquire) {
+                    emit(AsrUiEvent::Cancelled { session_id });
+                    continue;
+                }
+                let installed = installed_pack_ids(engine.models_dir());
+                let (mut pack_id, start_lang, lid_tracker) = match language_pref {
+                    LanguagePreference::Fixed(code) => {
+                        let (pack, resolved_code) =
+                            pack_for_lang(&code, &installed, Some(&runtime.active_pack_id))
+                                .unwrap_or_else(|| {
+                                    (find_pack(EMBEDDED_PACK_ID).unwrap(), "ru")
+                                });
+                        (pack.id.to_string(), resolved_code.to_string(), None)
+                    }
+                    LanguagePreference::Auto => {
+                        let candidates: Vec<String> = if runtime.auto_detect_all_packs {
+                            installed_languages(engine.models_dir())
+                                .into_iter()
+                                .map(|(_, l)| l)
+                                .collect()
+                        } else {
+                            find_pack(&runtime.active_pack_id)
+                                .map(|p| p.langs.iter().map(|s| s.to_string()).collect())
+                                .unwrap_or_else(|| vec!["ru".into(), "en".into(), "uk".into()])
+                        };
+                        let initial = if let Some((p, c)) = pack_for_lang(
+                            &last_detected_lang,
+                            &installed,
+                            Some(&runtime.active_pack_id),
+                        ) && candidates.iter().any(|x| x.eq_ignore_ascii_case(c))
+                        {
+                            (p.id.to_string(), c.to_string())
+                        } else if let Some(first) = candidates.first()
+                            && let Some((p, c)) =
+                                pack_for_lang(first, &installed, Some(&runtime.active_pack_id))
+                        {
+                            (p.id.to_string(), c.to_string())
+                        } else {
+                            (EMBEDDED_PACK_ID.to_string(), "ru".to_string())
+                        };
+                        let tracker = AutoLidTracker::new(initial.1.clone(), candidates);
+                        (initial.0, initial.1, Some(tracker))
+                    }
+                };
+
+                let mut st = SessionState {
+                    id: session_id,
+                    lang: start_lang,
+                    committed: String::new(),
+                    has_committed: false,
+                    draft_path,
+                    draft_len: 0,
+                    next_checkpoint: Instant::now(),
+                    open: Vec::new(),
+                    tail: Vec::new(),
+                    cancel_flag,
+                    recording,
+                    reader: RecordingReader::default(),
+                    lid_tracker,
+                    pending_replay: Vec::new(),
+                };
+
+                loop {
+                    let models = match engine.models_for_pack(&pack_id, runtime.enable_paragraphing)
+                    {
+                        Ok(m) => m,
+                        Err(_) => match engine
+                            .models_for_pack(EMBEDDED_PACK_ID, runtime.enable_paragraphing)
+                        {
+                            Ok(m) => {
+                                st.lang = "ru".to_string();
+                                m
+                            }
+                            Err(err) => {
+                                emit(AsrUiEvent::Failed {
+                                    session_id,
+                                    error: err,
+                                });
+                                break;
+                            }
+                        },
+                    };
+                    match drive_session(
+                        &engine,
+                        &models,
+                        low_cpu,
+                        &installed,
+                        &mut runtime,
+                        &mut st,
+                        &rx,
+                        emit.as_ref(),
+                        &mut deferred,
+                    ) {
+                        SessionOutcome::Done { last_lang } => {
+                            last_detected_lang = last_lang;
+                            break;
+                        }
+                        SessionOutcome::Switch {
+                            new_pack_id,
+                            new_lang,
+                        } => {
+                            pack_id = new_pack_id;
+                            last_detected_lang = new_lang;
+                            // Если был отложен FinishSession во время автоопределения — выполним сразу после перепроигрывания.
+                            if matches!(
+                                deferred,
+                                Some(DictationCommand::FinishSession { session_id: s }) if s == st.id
+                            ) {
+                                deferred = None;
+                                if let Ok(new_models) =
+                                    engine.models_for_pack(&pack_id, runtime.enable_paragraphing)
+                                    && let Ok(mut session) = create_session(
+                                        &new_models,
+                                        &st.lang,
+                                        low_cpu,
+                                        &runtime.dictionary,
+                                    )
+                                {
+                                    st.reset_text();
+                                    let replay = std::mem::take(&mut st.pending_replay);
+                                    if !replay.is_empty() {
+                                        st.apply_events(session.push(&replay));
+                                    }
+                                    // Дочитываем остаток записи с диска после смены языка, чтобы не терять хвост.
+                                    let ready = loop {
+                                        if st.cancel_flag.load(Ordering::Acquire) {
+                                            st.checkpoint_draft(true);
+                                            emit(AsrUiEvent::Cancelled { session_id: st.id });
+                                            break false;
+                                        }
+                                        match st.reader.read(&st.recording) {
+                                            Ok(Some(more)) => {
+                                                st.apply_events(session.push(&more));
+                                                st.checkpoint_draft(false);
+                                            }
+                                            Ok(None) => break true,
+                                            Err(error) => {
+                                                st.report_read_failure(
+                                                    error,
+                                                    &runtime.dictionary,
+                                                    emit.as_ref(),
+                                                );
+                                                break false;
+                                            }
+                                        }
+                                    };
+                                    if !ready {
+                                        break;
+                                    }
+                                    st.apply_events(session.finish());
+                                    st.checkpoint_draft(true);
+                                    let final_text = apply_replacements(
+                                        &st.committed,
+                                        &runtime.dictionary.replacements,
+                                    );
+                                    emit(AsrUiEvent::Completed {
+                                        session_id: st.id,
+                                        text: final_text,
+                                        language: Some(st.lang.clone()),
+                                    });
+                                    break;
+                                }
+                            }
+                        }
+                        SessionOutcome::Shutdown => return,
+                    }
+                }
+            }
+            DictationCommand::CancelSession { draft_path, .. } => {
+                if let Some(path) = draft_path {
+                    let _ = DraftSession::clear(&path);
+                }
+            }
+            DictationCommand::UpdateDictionary(dict) => {
+                runtime.dictionary = dict;
+            }
+            DictationCommand::UpdateRuntimeSettings {
+                active_pack_id,
+                auto_detect_all_packs,
+                enable_paragraphing,
+            } => {
+                runtime.active_pack_id = active_pack_id;
+                runtime.auto_detect_all_packs = auto_detect_all_packs;
+                runtime.enable_paragraphing = enable_paragraphing;
+            }
+            DictationCommand::EvictPack(pack_id) => {
+                engine.evict_cached_pack(&pack_id);
+            }
+            DictationCommand::FinishSession { .. } => {}
+            DictationCommand::Shutdown => break,
+        }
+    }
+}
+
+fn run_import_loop(
+    engine: AsrEngine,
+    mut runtime: RuntimeConfig,
+    rx: Receiver<ImportCommand>,
+    import_busy: Arc<AtomicBool>,
+    emit: Arc<dyn Fn(AsrUiEvent) + Send + Sync>,
+) {
+    thread_priority::prefer_background();
+    while let Ok(command) = rx.recv() {
+        match command {
+            ImportCommand::TranscribeFile {
+                path,
+                language,
+                cancel,
+            } => {
+                let result = super::file::transcribe(
+                    &engine,
+                    &path,
+                    &language,
+                    &runtime.active_pack_id,
+                    runtime.auto_detect_all_packs,
+                    runtime.enable_paragraphing,
+                    &runtime.dictionary,
+                    &cancel,
+                    |progress| emit(AsrUiEvent::FileProgress(progress)),
+                );
+                import_busy.store(false, Ordering::Release);
+                emit(AsrUiEvent::FileFinished(result));
+            }
+            ImportCommand::UpdateDictionary(dict) => {
+                runtime.dictionary = dict;
+            }
+            ImportCommand::UpdateRuntimeSettings {
+                active_pack_id,
+                auto_detect_all_packs,
+                enable_paragraphing,
+            } => {
+                runtime.active_pack_id = active_pack_id;
+                runtime.auto_detect_all_packs = auto_detect_all_packs;
+                runtime.enable_paragraphing = enable_paragraphing;
+            }
+            ImportCommand::Shutdown => break,
+        }
+    }
 }
 
 mod thread_priority {
@@ -368,178 +957,6 @@ mod thread_priority {
     pub(super) fn prefer_background() {}
 }
 
-fn run_import_loop(
-    models: Arc<Models>,
-    low_cpu: bool,
-    rx: Receiver<ImportCommand>,
-    import_busy: Arc<AtomicBool>,
-    emit: Arc<dyn Fn(AsrUiEvent) + Send + Sync>,
-) {
-    thread_priority::prefer_background();
-    while let Ok(command) = rx.recv() {
-        match command {
-            ImportCommand::TranscribeFile {
-                path,
-                language,
-                cancel,
-            } => {
-                let result = super::file::transcribe(
-                    &models,
-                    &path,
-                    language,
-                    low_cpu,
-                    &cancel,
-                    |progress| emit(AsrUiEvent::FileProgress(progress)),
-                );
-                // Освобождаем слот до отправки события завершения, чтобы следующий
-                // импорт по FileFinished не получил ложный отказ занятости.
-                import_busy.store(false, Ordering::Release);
-                emit(AsrUiEvent::FileFinished(result));
-            }
-            ImportCommand::Shutdown => break,
-        }
-    }
-}
-
-fn run_dictation_loop(
-    models: Arc<Models>,
-    low_cpu: bool,
-    rx: Receiver<DictationCommand>,
-    emit: Arc<dyn Fn(AsrUiEvent) + Send + Sync>,
-) {
-    thread_priority::prefer_interactive();
-    let mut active: Option<ActiveSession<'_>> = None;
-
-    loop {
-        let command = if let Some(cur) = active.as_ref() {
-            let wait = if cur.reader.has_samples(&cur.recording) {
-                Duration::ZERO
-            } else {
-                Duration::from_millis(15)
-            };
-            match rx.recv_timeout(wait) {
-                Ok(command) => Some(command),
-                Err(RecvTimeoutError::Disconnected) => break,
-                Err(RecvTimeoutError::Timeout) => None,
-            }
-        } else {
-            let Ok(command) = rx.recv() else { break };
-            Some(command)
-        };
-        let Some(cmd) = command else {
-            if let Some(cur) = active.as_mut() {
-                if cur.cancel_flag.load(Ordering::Acquire) {
-                    cur.checkpoint_draft(true);
-                    emit(AsrUiEvent::Cancelled { session_id: cur.id });
-                    active = None;
-                    continue;
-                }
-                match cur.advance_from_disk() {
-                    Ok(Some(true)) => emit(AsrUiEvent::Partial {
-                        session_id: cur.id,
-                        text: cur.current_text(),
-                    }),
-                    Ok(_) => {}
-                    Err(error) => {
-                        cur.report_read_failure(error, emit.as_ref());
-                        active = None;
-                    }
-                }
-                if let Some(cur) = active.as_mut() {
-                    cur.checkpoint_draft(false);
-                }
-            }
-            continue;
-        };
-        match cmd {
-            DictationCommand::StartSession {
-                session_id,
-                language_mode,
-                cancel_flag,
-                recording,
-                draft_path,
-            } => {
-                if cancel_flag.load(Ordering::Acquire) {
-                    emit(AsrUiEvent::Cancelled { session_id });
-                    continue;
-                }
-                let session = speech_session(&models, language_mode, low_cpu);
-                active = Some(ActiveSession {
-                    id: session_id,
-                    session,
-                    committed: String::new(),
-                    has_committed: false,
-                    draft_path,
-                    draft_len: 0,
-                    next_checkpoint: Instant::now(),
-                    open: Vec::new(),
-                    tail: Vec::new(),
-                    last_lang: Some(language_mode.start_lang().to_string()),
-                    cancel_flag,
-                    recording,
-                    reader: RecordingReader::default(),
-                });
-            }
-            DictationCommand::FinishSession { session_id } => {
-                let Some(mut cur) = active.take() else {
-                    continue;
-                };
-                if cur.id != session_id {
-                    active = Some(cur);
-                    continue;
-                }
-                let ready = loop {
-                    if cur.cancel_flag.load(Ordering::Acquire) {
-                        cur.checkpoint_draft(true);
-                        emit(AsrUiEvent::Cancelled { session_id });
-                        break false;
-                    }
-                    match cur.advance_from_disk() {
-                        Ok(Some(_)) => cur.checkpoint_draft(false),
-                        Ok(None) => break true,
-                        Err(error) => {
-                            cur.report_read_failure(error, emit.as_ref());
-                            break false;
-                        }
-                    }
-                };
-                if !ready {
-                    continue;
-                }
-                let events = cur.session.finish();
-                cur.apply_events(events);
-                cur.checkpoint_draft(true);
-                let final_text = cur.committed;
-                let lang = cur
-                    .last_lang
-                    .or_else(|| Some(cur.session.lang().to_string()));
-                emit(AsrUiEvent::Completed {
-                    session_id,
-                    text: final_text,
-                    language: lang,
-                });
-            }
-            DictationCommand::CancelSession {
-                session_id,
-                draft_path,
-            } => {
-                if let Some(cur) = &active
-                    && cur.id == session_id
-                {
-                    active = None;
-                    emit(AsrUiEvent::Cancelled { session_id });
-                }
-                if let Some(path) = draft_path {
-                    let _ = DraftSession::clear(&path);
-                }
-            }
-            DictationCommand::Shutdown => {
-                break;
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -564,7 +981,7 @@ mod tests {
 
         handle.send(AsrCommand::TranscribeFile {
             path: PathBuf::from("missing.wav"),
-            language: LanguageMode::Auto,
+            language: LanguagePreference::Auto,
             cancel: Arc::new(AtomicBool::new(false)),
         });
 

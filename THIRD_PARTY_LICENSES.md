@@ -1,12 +1,13 @@
 # Third-Party Licenses & Dependency Inventory
 
-This document lists third-party models, vendored source code, and locked Rust crates included in or linked by **Dictor (`dictor.exe` / `Dictor.app`)** alongside the project license (**[GNU GPL v3.0](LICENSE)**).
+This document lists third-party models, vendored source code, and locked Rust crates included in or linked by **Словоток (`slovotok.exe`)** alongside the project license (**[GNU GPL v3.0](LICENSE)**).
 
 ## 1. Models & Core Audio/ML Components
 
-- **tinyasr** (`vendor/tinyasr/`, commit `074a32767c4e9a1088355399156372b38ee09354`) — **GPL-3.0-or-later** (https://github.com/dkaraush/tinyasr). Includes `assets/models/en-ru-uk.tzf.gz` (Zipformer2, 63M parameters, int4). Trained primarily on ESPnet **YODAS v3** (`CC BY 3.0`: https://huggingface.co/datasets/espnet/yodas3).
+- **tinyasr v10** (`vendor/tinyasr/`, commit `39021c5372df3d311c9968583c60331e03ab097b`) — **GPL-3.0-or-later** (https://github.com/dkaraush/tinyasr, https://huggingface.co/TelegramMessenger/TinyASR). Bundles `en-ru-uk.tzf.gz`, `tinylid.bin.gz`, and `tinypar.tpar.gz` at build time (fetched by `scripts/fetch-models.ps1`) and downloads optional language packs on user request. Trained primarily on ESPnet **YODAS v3** (`CC BY 3.0`: https://huggingface.co/datasets/espnet/yodas3).
+- **Dictor (tinyasr-desktop)** (`https://github.com/sefga/dictor-tinyasr`, commit `38d9f6d`) — **GPL-3.0-or-later** (upstream desktop base forked by Словоток).
 - **Silero VAD** (`assets/models/silero_vad.onnx.gz`) — **MIT License** (https://github.com/snakers4/silero-vad).
-- **Symphonia & symphonia-opus** — **MPL-2.0** (https://github.com/pdeljanov/Symphonia, https://crates.io/crates/symphonia-opus). Per **MPL-2.0 Section 3.3**, combined into a Larger Work under `GPL-3.0-or-later`; source code for the pinned versions recorded in `Cargo.lock` is available from the upstream links above.
+- **Symphonia (`0.6.1`) & symphonia-opus (`0.1.3`)** — **MPL-2.0** (https://github.com/pdeljanov/Symphonia, https://crates.io/crates/symphonia-opus). Per **MPL-2.0 Section 3.3**, combined into a Larger Work under `GPL-3.0-or-later`; source code for the pinned versions recorded in `Cargo.lock` is available from the upstream links above.
 - **cpal** (`0.18.2`) & **hound** (`3.5.1`, dev/test dependency) — **Apache-2.0** (https://github.com/RustAudio/cpal, https://github.com/ruuda/hound).
 
 ## 2. Locked Cargo Dependencies Grouped by SPDX License (`Cargo.lock`)
@@ -47,8 +48,8 @@ This document lists third-party models, vendored source code, and locked Rust cr
 
 ### GPL-3.0-or-later (2)
 
-- `tinyasr 0.1.0`
-- `tinyasr-desktop 0.1.0` — https://github.com/sefga/dictor-tinyasr
+- `tinyasr 0.1.0` — https://github.com/dkaraush/tinyasr
+- `slovotok 1.0.0` — https://github.com/andrej-gorochko/slovotok (fork of `tinyasr-desktop` / https://github.com/sefga/dictor-tinyasr)
 
 ### MIT (16)
 

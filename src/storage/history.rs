@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::storage::paths;
 
-pub const MAX_HISTORY_ITEMS: usize = 10;
+pub const MAX_HISTORY_ITEMS: usize = 50;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryItem {
@@ -51,7 +51,7 @@ impl HistoryStore {
         paths::atomic_write(path, &json)
     }
 
-    /// Добавляет непустую фразу в начало списка (хранится максимум 10 записей).
+    /// Добавляет непустую фразу в начало списка (хранится максимум 50 записей).
     pub fn push_phrase(&mut self, text: &str, language: Option<String>) -> bool {
         if text.trim().is_empty() {
             return false;
@@ -82,6 +82,16 @@ impl HistoryStore {
         self.items.truncate(MAX_HISTORY_ITEMS);
         true
     }
+
+    pub fn delete_by_id(&mut self, id: u64) -> bool {
+        let before = self.items.len();
+        self.items.retain(|item| item.id != id);
+        self.items.len() != before
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
 }
 
 #[cfg(test)]
@@ -89,17 +99,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ignores_empty_and_caps_at_ten() {
+    fn ignores_empty_and_caps_at_fifty() {
         let mut store = HistoryStore::default();
         assert!(!store.push_phrase("   ", None));
         assert!(store.items.is_empty());
 
-        for i in 1..=15 {
+        for i in 1..=65 {
             assert!(store.push_phrase(&format!("Фраза {i}"), Some("ru".into())));
         }
         assert_eq!(store.items.len(), MAX_HISTORY_ITEMS);
-        assert_eq!(store.items[0].text, "Фраза 15");
-        assert_eq!(store.items[9].text, "Фраза 6");
+        assert_eq!(store.items[0].text, "Фраза 65");
+        assert_eq!(store.items[MAX_HISTORY_ITEMS - 1].text, "Фраза 16");
+
+        let remove_id = store.items[0].id;
+        assert!(store.delete_by_id(remove_id));
+        assert_eq!(store.items.len(), MAX_HISTORY_ITEMS - 1);
+        store.clear();
+        assert!(store.items.is_empty());
     }
 
     #[test]

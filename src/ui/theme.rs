@@ -1,5 +1,4 @@
 use crate::hotkey::binding::{HotkeyBinding, TriggerMode, vk_label};
-use crate::storage::config::LanguageMode;
 
 /// Активная тема оформления, определяемая по системным настройкам ОС.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,15 +257,6 @@ pub fn trigger_mode_segment_label(mode: TriggerMode) -> &'static str {
     }
 }
 
-/// Короткие подписи языка распознавания для сегментного переключателя.
-pub fn language_segment_label(lang: LanguageMode) -> &'static str {
-    match lang {
-        LanguageMode::Auto => "Авто",
-        LanguageMode::Ru => "RU",
-        LanguageMode::En => "EN",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,6 +334,5 @@ mod tests {
     #[test]
     fn segment_labels_cover_all_variants() {
         assert_eq!(TriggerMode::all().map(trigger_mode_segment_label).len(), 3);
-        assert_eq!(LanguageMode::all().map(language_segment_label), ["Авто", "RU", "EN"]);
     }
 }

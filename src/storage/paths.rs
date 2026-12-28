@@ -6,12 +6,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const APP_DIR_NAME: &str = "TinyASR Desktop";
+const APP_DIR_NAME: &str = "Slovotok";
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(0);
 
 /// Возвращает каталог хранения пользовательских данных.
-/// На Windows: `%APPDATA%\TinyASR Desktop\`.
-/// На macOS: `~/Library/Application Support/TinyASR Desktop/`.
+/// На Windows: `%APPDATA%\Slovotok\`.
+/// На macOS: `~/Library/Application Support/Slovotok/`.
 /// Никогда не использует каталог расположения исполняемого файла.
 pub fn app_data_dir() -> io::Result<PathBuf> {
     #[cfg(target_os = "windows")]
@@ -60,6 +60,14 @@ pub fn draft_file_path() -> io::Result<PathBuf> {
 
 pub fn log_file_path() -> io::Result<PathBuf> {
     Ok(app_data_dir()?.join("app.log"))
+}
+
+pub fn dictionary_file_path() -> io::Result<PathBuf> {
+    Ok(app_data_dir()?.join("dictionary.json"))
+}
+
+pub fn models_dir() -> io::Result<PathBuf> {
+    Ok(app_data_dir()?.join("models"))
 }
 
 pub fn unix_time_ms() -> u64 {

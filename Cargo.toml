@@ -1,16 +1,16 @@
 [package]
-name = "tinyasr-desktop"
-version = "0.3.2"
+name = "slovotok"
+version = "1.0.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
-description = "Dictor — offline Windows and macOS speech-to-text and audio transcription in Rust powered by tinyasr (Zipformer2 en-ru-uk + Silero VAD)"
-repository = "https://github.com/sefga/dictor-tinyasr"
+description = "Словоток — офлайн голосовой ввод и расшифровка аудио на Rust (tinyasr v10, 75 языков, tinylid, tinypar, живая печать и словарь)"
+repository = "https://github.com/andrej-gorochko/slovotok"
 readme = "README.md"
-keywords = ["tinyasr", "zipformer", "speech-to-text", "asr", "windows", "macos"]
+keywords = ["tinyasr", "zipformer", "zapformer", "speech-to-text", "asr", "windows"]
 categories = ["multimedia::audio", "accessibility"]
 
 [[bin]]
-name = "dictor"
+name = "slovotok"
 path = "src/main.rs"
 
 [dependencies]

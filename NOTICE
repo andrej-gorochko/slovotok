@@ -1,5 +1,8 @@
-Dictor (tinyasr-desktop)
+Словоток (Slovotok)
+Copyright (C) 2026 andrej-gorochko and Slovotok Contributors
+Forked from Dictor (tinyasr-desktop) v0.3.2 (commit 38d9f6d)
 Copyright (C) 2026 Mikhail Sokolskii and TinyASR Desktop Contributors
+(https://github.com/sefga/dictor-tinyasr)
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -12,44 +15,79 @@ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 GNU General Public License for more details (LICENSE).
 
 ================================================================================
+GPLv3 Section 5(a) Notice of Modifications
+================================================================================
+
+This work is a modified version of Dictor (tinyasr-desktop) v0.3.2
+(https://github.com/sefga/dictor-tinyasr, commit 38d9f6d), modified by
+andrej-gorochko on 2026-12-28. Major modifications include:
+  - Upgraded vendored tinyasr engine to v10 (39021c5372df3d311c9968583c60331e03ab097b)
+  - Integrated tinylid spoken language identification and tinypar paragraphing
+  - Added 38-pack (75-language) catalog and on-demand WinHTTP Hugging Face downloader
+  - Added LiveTyper incremental typing mode with focus and modifier safety guards
+  - Added custom dictionary (context biasing + Unicode word-boundary replacements)
+  - Switched audio file import to streamed tinyasr::Transcription with TXT/SRT export
+  - Expanded history to 50 items and rebuilt Windows Settings UI with 4 tabs
+  - Rebranded as Словоток (slovotok) and disabled upstream auto-overwrite updates
+
+See CHANGELOG.md for the full list of changes and dates.
+
+================================================================================
 Third-Party Components, Models & License Notices
 ================================================================================
 
-1. tinyasr (https://github.com/dkaraush/tinyasr)
+1. tinyasr v10 (https://github.com/dkaraush/tinyasr, https://huggingface.co/TelegramMessenger/TinyASR)
    Author: dkaraush
-   Pinned commit: 074a32767c4e9a1088355399156372b38ee09354
+   Pinned commit: 39021c5372df3d311c9968583c60331e03ab097b
    License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
    Vendored source: vendor/tinyasr/ (with verbatim vendor/tinyasr/LICENSE)
-   Embedded model: assets/models/en-ru-uk.tzf.gz (Zipformer2, 63M params, int4)
+   Embedded models (fetched via scripts/fetch-models.ps1, not committed as binaries):
+     - assets/models/en-ru-uk.tzf.gz (Zipformer2, int4)
+     - assets/models/tinylid.bin.gz (spoken language identification, 78 languages, int4)
+     - assets/models/tinypar.tpar.gz (automatic paragraph / line-break model)
+   On-demand language packs: downloaded on user request from Hugging Face
+   (TelegramMessenger/TinyASR) or GitHub (dkaraush/tinyasr) into %APPDATA%\Slovotok\models\.
    Training dataset attribution (per upstream tinyasr): trained primarily on
    YODAS v3 (https://huggingface.co/datasets/espnet/yodas3, ESPnet, CC BY 3.0).
 
 2. Silero VAD (https://github.com/snakers4/silero-vad)
    Copyright (c) 2020-present Silero Team
    License: MIT License
-   Embedded model: assets/models/silero_vad.onnx.gz (redistributed via tinyasr)
+   Model: assets/models/silero_vad.onnx.gz (redistributed via tinyasr)
 
-3. Symphonia and symphonia-opus
+3. Dictor (https://github.com/sefga/dictor-tinyasr)
+   Copyright (C) 2026 Mikhail Sokolskii and TinyASR Desktop Contributors
+   License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
+   Provides the foundational Win32/Direct2D/WASAPI desktop architecture,
+   clipboard paste-and-restore, and crash-safe recording pipeline.
+
+4. Symphonia (0.6.1) and symphonia-opus (0.1.3)
    - https://github.com/pdeljanov/Symphonia
    - https://crates.io/crates/symphonia-opus
    License: Mozilla Public License 2.0 (MPL-2.0)
-   Notice under MPL-2.0 Section 3.3: The MPL-2.0 covered source code for the
-   pinned versions recorded in Cargo.lock may be obtained in Source Code Form
-   under the terms of the Mozilla Public License v2.0 from the upstream
-   repositories and crates.io links listed above.
+   Notice under MPL-2.0 Section 3.3: Combined into a Larger Work under
+   GPL-3.0-or-later; source code for the pinned versions recorded in Cargo.lock
+   may be obtained in Source Code Form from the upstream links above.
 
-4. cpal (0.18.2) and hound (3.5.1, dev/test dependency)
+5. cpal (0.18.2) and hound (3.5.1, dev/test dependency)
    - https://github.com/RustAudio/cpal
    - https://github.com/ruuda/hound
    License: Apache License, Version 2.0
 
-5. windows (windows-rs), crossbeam-channel, serde, serde_json, flate2,
+6. windows (windows-rs), crossbeam-channel, serde, serde_json, flate2,
    embed-resource, and remaining Cargo dependencies
    Licensed under Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, Unicode-3.0,
    Zlib, 0BSD, and/or Unlicense (all compatible with GPL-3.0-or-later).
-   Note: crossbeam-channel 0.5.17 includes a LICENSE-THIRD-PARTY notice under
-   CC BY 3.0 for matching.go reference material.
 
 Full dependency inventory and verbatim third-party license texts
-(Apache-2.0, MIT, MPL-2.0) are included in THIRD_PARTY_LICENSES.md.
+are included in THIRD_PARTY_LICENSES.md.
 Exact locked versions of every Rust crate are recorded in Cargo.lock.
+
+================================================================================
+Trademark Notice (GPLv3 Section 7(e))
+================================================================================
+
+Словоток (Slovotok) is an independent open-source project and is NOT affiliated
+with, endorsed by, or sponsored by Telegram Messenger Inc. or OpenAI. All product
+names, trademarks, and registered trademarks are the property of their respective
+owners.

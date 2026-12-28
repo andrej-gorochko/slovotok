@@ -1,4 +1,6 @@
+use crate::asr::catalog::lang_label_with_code;
 use crate::clipboard::paste::copy_text_to_clipboard;
+use crate::storage::config::{InsertMode, LanguagePreference};
 use crate::storage::history::HistoryItem;
 use super::WM_APP_TRAY_CALLBACK;
 use crate::ui::icon::{IconState, create_status_icon, create_status_icon_with_badge};
@@ -6,8 +8,8 @@ use crate::update::UpdateStatus;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CopyIcon, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, HICON, HMENU,
@@ -22,17 +24,27 @@ pub const CMD_EXIT: usize = 1003;
 const CMD_OPEN_RECORDINGS: usize = 1004;
 const CMD_RECOVER_RECORDING: usize = 1005;
 const CMD_IMPORT_AUDIO: usize = 1006;
-const CMD_TRIGGER_UPDATE: usize = 1007;
+const CMD_OPEN_LANGUAGES: usize = 1008;
+const CMD_OPEN_DICTIONARY: usize = 1009;
+const CMD_OPEN_HISTORY: usize = 1010;
+const CMD_MODE_PASTE: usize = 1011;
+const CMD_MODE_LIVE: usize = 1012;
+const CMD_LANG_AUTO: usize = 1013;
 pub const CMD_HISTORY_BASE: usize = 2000;
+const CMD_LANG_BASE: usize = 3000;
 
 pub enum TrayAction {
     OpenSettings,
+    OpenLanguages,
+    OpenDictionary,
+    OpenHistory,
     TogglePause,
+    SetInsertMode(InsertMode),
+    SetLanguage(LanguagePreference),
     CopyHistory(usize),
     OpenRecordings,
     RecoverRecording,
     ImportAudio,
-    TriggerUpdate,
     Exit,
 }
 
@@ -43,8 +55,6 @@ pub struct TrayController {
     icon_listening: HICON,
     icon_paused: HICON,
     current_state: IconState,
-    update_status: UpdateStatus,
-    notified_tag: Option<String>,
     installed: bool,
 }
 
@@ -95,7 +105,7 @@ impl TrayController {
             hIcon: icon_idle,
             ..Default::default()
         };
-        copy_wide_slice(&mut nid.szTip, "Диктор — Готов к диктовке");
+        copy_wide_slice(&mut nid.szTip, "Словоток — Готов к диктовке");
 
         unsafe {
             if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
@@ -114,8 +124,6 @@ impl TrayController {
             icon_listening,
             icon_paused,
             current_state: IconState::Idle,
-            update_status: UpdateStatus::Idle,
-            notified_tag: None,
             installed: true,
         })
     }
@@ -126,19 +134,9 @@ impl TrayController {
         }
         self.current_state = state;
         let (hicon, tip) = match state {
-            IconState::Idle => {
-                if self.update_status.has_tray_badge() {
-                    let tip = match self.update_status.available_target() {
-                        Some(target) => format!("Диктор — Доступно обновление {}", target.tag),
-                        None => "Диктор — Обновление...".to_string(),
-                    };
-                    (self.icon_idle_update, tip)
-                } else {
-                    (self.icon_idle, format!("Диктор — Нажмите {hotkey_label}"))
-                }
-            }
-            IconState::Listening => (self.icon_listening, "Диктор — Идёт запись...".to_string()),
-            IconState::Paused => (self.icon_paused, "Диктор — Перехват на паузе".to_string()),
+            IconState::Idle => (self.icon_idle, format!("Словоток — Нажмите {hotkey_label}")),
+            IconState::Listening => (self.icon_listening, "Словоток — Идёт запись...".to_string()),
+            IconState::Paused => (self.icon_paused, "Словоток — Перехват на паузе".to_string()),
         };
         let mut nid = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -154,42 +152,83 @@ impl TrayController {
         }
     }
 
-    pub fn set_update_status(&mut self, status: &UpdateStatus, hotkey_label: &str) {
-        self.update_status = status.clone();
+    pub fn set_update_status(&mut self, _status: &UpdateStatus, hotkey_label: &str) {
         self.set_state(self.current_state, hotkey_label);
-
-        if !self.installed {
-            return;
-        }
-        if let UpdateStatus::Available(target) = status
-            && self.notified_tag.as_deref() != Some(target.tag.as_str())
-        {
-            self.notified_tag = Some(target.tag.clone());
-            let mut nid = NOTIFYICONDATAW {
-                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-                hWnd: self.hwnd,
-                uID: 1,
-                uFlags: NIF_INFO,
-                dwInfoFlags: NIIF_INFO,
-                ..Default::default()
-            };
-            copy_wide_slice(&mut nid.szInfoTitle, "Диктор — Доступно обновление");
-            let body = format!(
-                "Вышла версия {}. Нажмите правой кнопкой по значку, чтобы обновить в один клик.",
-                target.tag
-            );
-            copy_wide_slice(&mut nid.szInfo, &body);
-            unsafe {
-                let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
-            }
-        }
     }
 
-    pub fn show_context_menu(&self, paused: bool, history: &[HistoryItem]) -> Option<TrayAction> {
+    pub fn show_context_menu(
+        &self,
+        paused: bool,
+        insert_mode: InsertMode,
+        language_pref: &LanguagePreference,
+        installed_langs: &[(String, String)],
+        history: &[HistoryItem],
+    ) -> Option<TrayAction> {
         unsafe {
             let menu: HMENU = CreatePopupMenu().ok()?;
+            let sub_mode: HMENU = CreatePopupMenu().ok()?;
+            let sub_lang: HMENU = CreatePopupMenu().ok()?;
             let sub_history: HMENU = CreatePopupMenu().ok()?;
 
+            // Подменю режима ввода
+            let paste_w = wide_null("Вставка по завершении");
+            let live_w = wide_null("Печать на лету (Toggle)");
+            let _ = AppendMenuW(
+                sub_mode,
+                MF_STRING
+                    | if insert_mode == InsertMode::PasteOnFinish {
+                        MF_CHECKED
+                    } else {
+                        MF_UNCHECKED
+                    },
+                CMD_MODE_PASTE,
+                PCWSTR(paste_w.as_ptr()),
+            );
+            let _ = AppendMenuW(
+                sub_mode,
+                MF_STRING
+                    | if insert_mode == InsertMode::LiveTyping {
+                        MF_CHECKED
+                    } else {
+                        MF_UNCHECKED
+                    },
+                CMD_MODE_LIVE,
+                PCWSTR(live_w.as_ptr()),
+            );
+
+            // Подменю языка
+            let auto_w = wide_null("Авто (tinylid)");
+            let _ = AppendMenuW(
+                sub_lang,
+                MF_STRING
+                    | if language_pref.is_auto() {
+                        MF_CHECKED
+                    } else {
+                        MF_UNCHECKED
+                    },
+                CMD_LANG_AUTO,
+                PCWSTR(auto_w.as_ptr()),
+            );
+            let _ = AppendMenuW(sub_lang, MF_SEPARATOR, 0, PCWSTR::null());
+            let langs_shown: Vec<String> = installed_langs
+                .iter()
+                .take(40)
+                .map(|(_, l)| l.clone())
+                .collect();
+            for (idx, code) in langs_shown.iter().enumerate() {
+                let checked = language_pref
+                    .fixed_lang()
+                    .is_some_and(|f| f.eq_ignore_ascii_case(code));
+                let lbl_w = wide_null(&lang_label_with_code(code));
+                let _ = AppendMenuW(
+                    sub_lang,
+                    MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED },
+                    CMD_LANG_BASE + idx,
+                    PCWSTR(lbl_w.as_ptr()),
+                );
+            }
+
+            // Подменю истории
             if history.is_empty() {
                 let empty_w = wide_null("(Пока пусто)");
                 let _ = AppendMenuW(
@@ -209,23 +248,49 @@ impl TrayController {
                         PCWSTR(label_w.as_ptr()),
                     );
                 }
+                let _ = AppendMenuW(sub_history, MF_SEPARATOR, 0, PCWSTR::null());
+                let all_hist_w = wide_null("Вся история…");
+                let _ = AppendMenuW(
+                    sub_history,
+                    MF_STRING,
+                    CMD_OPEN_HISTORY,
+                    PCWSTR(all_hist_w.as_ptr()),
+                );
             }
 
-            let open_w = wide_null("Настройки...");
+            let open_w = wide_null("Настройки…");
+            let langs_w = wide_null("Языки (75)…");
+            let dict_w = wide_null("Словарь и замены…");
+            let mode_w = wide_null("Способ ввода");
+            let lang_w = wide_null("Язык распознавания");
             let import_w = wide_null("Распознать аудиофайл…");
-            let hist_w = wide_null("Последние фразы (копировать)");
+            let hist_w = wide_null("История диктовок");
             let recordings_w = wide_null("Открыть папку записей");
-            let recovery_w = wide_null("Распознать последнюю незавершённую запись");
+            let recovery_w = wide_null("Распознать незавершённую запись");
             let pause_w = wide_null("Пауза перехвата");
             let exit_w = wide_null("Выход");
 
-            if let Some(update_label) = self.update_status.tray_menu_label() {
-                let upd_w = wide_null(&update_label);
-                let _ = AppendMenuW(menu, MF_STRING, CMD_TRIGGER_UPDATE, PCWSTR(upd_w.as_ptr()));
-                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            }
-
             let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_SETTINGS, PCWSTR(open_w.as_ptr()));
+            let _ = AppendMenuW(
+                menu,
+                MF_POPUP,
+                sub_mode.0 as usize,
+                PCWSTR(mode_w.as_ptr()),
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_POPUP,
+                sub_lang.0 as usize,
+                PCWSTR(lang_w.as_ptr()),
+            );
+            let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_LANGUAGES, PCWSTR(langs_w.as_ptr()));
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                CMD_OPEN_DICTIONARY,
+                PCWSTR(dict_w.as_ptr()),
+            );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, MF_STRING, CMD_IMPORT_AUDIO, PCWSTR(import_w.as_ptr()));
             let _ = AppendMenuW(
                 menu,
@@ -233,7 +298,6 @@ impl TrayController {
                 sub_history.0 as usize,
                 PCWSTR(hist_w.as_ptr()),
             );
-            let pause_flag = if paused { MF_CHECKED } else { MF_UNCHECKED };
             let _ = AppendMenuW(
                 menu,
                 MF_STRING,
@@ -246,6 +310,7 @@ impl TrayController {
                 CMD_RECOVER_RECORDING,
                 PCWSTR(recovery_w.as_ptr()),
             );
+            let pause_flag = if paused { MF_CHECKED } else { MF_UNCHECKED };
             let _ = AppendMenuW(
                 menu,
                 MF_STRING | pause_flag,
@@ -278,14 +343,23 @@ impl TrayController {
 
             let chosen = cmd.0 as usize;
             match chosen {
-                CMD_TRIGGER_UPDATE => Some(TrayAction::TriggerUpdate),
                 CMD_OPEN_SETTINGS => Some(TrayAction::OpenSettings),
+                CMD_OPEN_LANGUAGES => Some(TrayAction::OpenLanguages),
+                CMD_OPEN_DICTIONARY => Some(TrayAction::OpenDictionary),
+                CMD_OPEN_HISTORY => Some(TrayAction::OpenHistory),
+                CMD_MODE_PASTE => Some(TrayAction::SetInsertMode(InsertMode::PasteOnFinish)),
+                CMD_MODE_LIVE => Some(TrayAction::SetInsertMode(InsertMode::LiveTyping)),
+                CMD_LANG_AUTO => Some(TrayAction::SetLanguage(LanguagePreference::Auto)),
                 CMD_IMPORT_AUDIO => Some(TrayAction::ImportAudio),
                 CMD_TOGGLE_PAUSE => Some(TrayAction::TogglePause),
                 CMD_OPEN_RECORDINGS => Some(TrayAction::OpenRecordings),
                 CMD_RECOVER_RECORDING => Some(TrayAction::RecoverRecording),
                 CMD_EXIT => Some(TrayAction::Exit),
-                id if id >= CMD_HISTORY_BASE && id < CMD_HISTORY_BASE + history.len() => {
+                id if id >= CMD_LANG_BASE && id < CMD_LANG_BASE + langs_shown.len() => {
+                    let code = langs_shown[id - CMD_LANG_BASE].clone();
+                    Some(TrayAction::SetLanguage(LanguagePreference::Fixed(code)))
+                }
+                id if id >= CMD_HISTORY_BASE && id < CMD_HISTORY_BASE + history.len().min(10) => {
                     let idx = id - CMD_HISTORY_BASE;
                     if let Some(item) = history.get(idx) {
                         let _ = copy_text_to_clipboard(&item.text);
