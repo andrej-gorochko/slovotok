@@ -1,14 +1,18 @@
 # Third-Party Licenses & Dependency Inventory
 
-This document lists third-party models, vendored source code, and locked Rust crates included in or linked by **Словоток (`slovotok.exe`)** alongside the project license (**[GNU GPL v3.0](LICENSE)**).
+This document lists third-party models, vendored source code, and locked Rust crates included in or linked by **Slovotok / Словоток (`slovotok` v1.1.0, Windows & Linux)** alongside the project license (**[GNU GPL v3.0](LICENSE)**).
 
-## 1. Models & Core Audio/ML Components
+## 1. Models & Core Audio/ML/UI Components
 
-- **tinyasr v10** (`vendor/tinyasr/`, commit `39021c5372df3d311c9968583c60331e03ab097b`) — **GPL-3.0-or-later** (https://github.com/dkaraush/tinyasr, https://huggingface.co/TelegramMessenger/TinyASR). Bundles `en-ru-uk.tzf.gz`, `tinylid.bin.gz`, and `tinypar.tpar.gz` at build time (fetched by `scripts/fetch-models.ps1`) and downloads optional language packs on user request. Trained primarily on ESPnet **YODAS v3** (`CC BY 3.0`: https://huggingface.co/datasets/espnet/yodas3).
-- **Dictor (tinyasr-desktop)** (`https://github.com/sefga/dictor-tinyasr`, commit `38d9f6d`) — **GPL-3.0-or-later** (upstream desktop base forked by Словоток).
+- **tinyasr v10** (`vendor/tinyasr/`, commit `39021c5372df3d311c9968583c60331e03ab097b`) — **GPL-3.0-or-later** (https://github.com/dkaraush/tinyasr, https://huggingface.co/TelegramMessenger/TinyASR). Bundles `en-ru-uk.tzf.gz`, `tinylid.bin.gz`, and `tinypar.tpar.gz` at build time (fetched by `scripts/fetch-models.ps1` / `scripts/fetch-models.sh`) and downloads optional language packs on user request. Trained primarily on ESPnet **YODAS v3** (`CC BY 3.0`: https://huggingface.co/datasets/espnet/yodas3).
+- **Dictor (tinyasr-desktop)** (`https://github.com/sefga/dictor-tinyasr`, commit `38d9f6d`) — **GPL-3.0-or-later** (upstream desktop base forked by Slovotok / Словоток).
 - **Silero VAD** (`assets/models/silero_vad.onnx.gz`) — **MIT License** (https://github.com/snakers4/silero-vad).
 - **Symphonia (`0.6.1`) & symphonia-opus (`0.1.3`)** — **MPL-2.0** (https://github.com/pdeljanov/Symphonia, https://crates.io/crates/symphonia-opus). Per **MPL-2.0 Section 3.3**, combined into a Larger Work under `GPL-3.0-or-later`; source code for the pinned versions recorded in `Cargo.lock` is available from the upstream links above.
-- **cpal** (`0.18.2`) & **hound** (`3.5.1`, dev/test dependency) — **Apache-2.0** (https://github.com/RustAudio/cpal, https://github.com/ruuda/hound).
+- **cpal** (`0.18.2`), **gethostname** (`1.1.0`), & **hound** (`3.5.1`, dev/test dependency) — **Apache-2.0** (https://github.com/RustAudio/cpal, https://github.com/swsnr/gethostname.rs, https://github.com/ruuda/hound).
+- **Linux Desktop UI & Tray Stack** (linked on Linux only):
+  - **gtk4-rs (`gtk4` `0.11.5`, `gdk4`, `gio`, `glib`, `cairo-rs`, `pango`)** — **MIT** (https://github.com/gtk-rs/gtk4-rs). Dynamically links system **GTK 4 (`libgtk-4`)** / GLib / Cairo / Pango — **LGPL-2.1-or-later** (https://gitlab.gnome.org/GNOME/gtk).
+  - **ksni (`0.3.9`)** — **Unlicense** (https://github.com/iovxw/ksni) — StatusNotifierItem system tray protocol over D-Bus (`zbus` MIT).
+  - **x11rb (`0.13.2`)** — **MIT OR Apache-2.0** (https://github.com/psychon/x11rb) — pure-Rust X11 client for global hotkey polling and active window queries.
 
 ## 2. Locked Cargo Dependencies Grouped by SPDX License (`Cargo.lock`)
 
@@ -20,18 +24,45 @@ This document lists third-party models, vendored source code, and locked Rust cr
 
 - `adler2 2.0.1` — https://github.com/oyvindln/adler2
 
-### Apache-2.0 (2)
+### Apache-2.0 (3)
 
 - `cpal 0.18.2` — https://github.com/RustAudio/cpal
+- `gethostname 1.1.0` — https://codeberg.org/swsnr/gethostname.rs.git
 - `hound 3.5.1` — https://github.com/ruuda/hound
 
-### Apache-2.0 OR MIT (5)
+### Apache-2.0 OR MIT (22)
 
-- `autocfg 1.5.1` — https://github.com/cuviper/autocfg
+- `async-channel 2.5.0` — https://github.com/smol-rs/async-channel
+- `async-executor 1.14.1` — https://github.com/smol-rs/async-executor
+- `async-io 2.7.0` — https://github.com/smol-rs/async-io
+- `async-lock 3.5.0` — https://github.com/smol-rs/async-lock
+- `async-process 2.6.0` — https://github.com/smol-rs/async-process
+- `async-signal 0.2.15` — https://github.com/smol-rs/async-signal
+- `async-task 4.8.0` — https://github.com/smol-rs/async-task
+- `atomic-waker 1.1.2` — https://github.com/smol-rs/atomic-waker
+- `autocfg 1.5.2` — https://github.com/cuviper/autocfg
+- `blocking 1.7.0` — https://github.com/smol-rs/blocking
+- `concurrent-queue 2.5.0` — https://github.com/smol-rs/concurrent-queue
 - `equivalent 1.0.3` — https://github.com/indexmap-rs/equivalent
-- `indexmap 2.14.2` — https://github.com/indexmap-rs/indexmap
+- `event-listener 5.4.2` — https://github.com/smol-rs/event-listener
+- `event-listener-strategy 0.5.4` — https://github.com/smol-rs/event-listener-strategy
+- `fastrand 2.5.0` — https://github.com/smol-rs/fastrand
+- `futures-lite 2.7.0` — https://github.com/smol-rs/futures-lite
+- `indexmap 2.15.0` — https://github.com/indexmap-rs/indexmap
+- `parking 2.2.1` — https://github.com/smol-rs/parking
 - `pin-project-lite 0.2.19` — https://github.com/taiki-e/pin-project-lite
-- `simd_cesu8 1.2.0` — https://github.com/seancroach/simd_cesu8
+- `polling 3.12.0` — https://github.com/smol-rs/polling
+- `simd_cesu8 1.2.1` — https://github.com/seancroach/simd_cesu8
+- `uuid 1.30.0` — https://github.com/uuid-rs/uuid
+
+### Apache-2.0 WITH LLVM-exception (1)
+
+- `target-lexicon 0.13.5` — https://github.com/bytecodealliance/target-lexicon
+
+### Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT (2)
+
+- `linux-raw-sys 0.12.1` — https://github.com/sunfishcode/linux-raw-sys
+- `rustix 1.1.7` — https://github.com/bytecodealliance/rustix
 
 ### Apache-2.0/MIT (1)
 
@@ -48,53 +79,106 @@ This document lists third-party models, vendored source code, and locked Rust cr
 
 ### GPL-3.0-or-later (2)
 
+- `slovotok 1.1.0` — https://github.com/andrej-gorochko/slovotok (fork of `tinyasr-desktop` / https://github.com/sefga/dictor-tinyasr)
 - `tinyasr 0.1.0` — https://github.com/dkaraush/tinyasr
-- `slovotok 1.0.1` — https://github.com/andrej-gorochko/slovotok (fork of `tinyasr-desktop` / https://github.com/sefga/dictor-tinyasr)
 
-### MIT (16)
+### MIT (50)
 
 - `alsa-sys 0.4.0` — https://github.com/diwic/alsa-sys
 - `block2 0.6.2` — https://github.com/madsmtm/objc2
-- `bytes 1.12.2` — https://github.com/tokio-rs/bytes
-- `combine 4.6.9` — https://github.com/Marwes/combine
+- `cairo-rs 0.22.11` — https://github.com/gtk-rs/gtk-rs-core
+- `cairo-sys-rs 0.22.9` — https://github.com/gtk-rs/gtk-rs-core
 - `embed-resource 3.0.12` — https://github.com/nabijaczleweli/rust-embed-resource
+- `endi 1.1.1` — https://github.com/zeenix/endi
 - `extended 0.1.0` — https://github.com/depp/extended-rs
+- `gdk-pixbuf 0.22.11` — https://github.com/gtk-rs/gtk-rs-core
+- `gdk-pixbuf-sys 0.22.9` — https://github.com/gtk-rs/gtk-rs-core
+- `gdk4 0.11.5` — https://github.com/gtk-rs/gtk4-rs
+- `gdk4-sys 0.11.5` — https://github.com/gtk-rs/gtk4-rs
+- `gio 0.22.11` — https://github.com/gtk-rs/gtk-rs-core
+- `gio-sys 0.22.11` — https://github.com/gtk-rs/gtk-rs-core
+- `glib 0.22.11` — https://github.com/gtk-rs/gtk-rs-core
+- `glib-macros 0.22.11` — https://github.com/gtk-rs/gtk-rs-core
+- `glib-sys 0.22.11` — https://github.com/gtk-rs/gtk-rs-core
+- `gobject-sys 0.22.9` — https://github.com/gtk-rs/gtk-rs-core
+- `graphene-rs 0.22.8` — https://github.com/gtk-rs/gtk-rs-core
+- `graphene-sys 0.22.9` — https://github.com/gtk-rs/gtk-rs-core
+- `gsk4 0.11.5` — https://github.com/gtk-rs/gtk4-rs
+- `gsk4-sys 0.11.5` — https://github.com/gtk-rs/gtk4-rs
+- `gtk4 0.11.5` — https://github.com/gtk-rs/gtk4-rs
+- `gtk4-macros 0.11.5` — https://github.com/gtk-rs/gtk4-rs
+- `gtk4-sys 0.11.5` — https://github.com/gtk-rs/gtk4-rs
+- `memoffset 0.9.1` — https://github.com/Gilnaa/memoffset
 - `objc2 0.6.5` — https://github.com/madsmtm/objc2
 - `objc2-encode 4.1.0` — https://github.com/madsmtm/objc2
 - `objc2-foundation 0.3.2` — https://github.com/madsmtm/objc2
+- `pango 0.22.9` — https://github.com/gtk-rs/gtk-rs-core
+- `pango-sys 0.22.11` — https://github.com/gtk-rs/gtk-rs-core
 - `simd-adler32 0.3.10` — https://github.com/mcountryman/simd-adler32
 - `slab 0.4.12` — https://github.com/tokio-rs/slab
+- `tokio 1.55.1` — https://github.com/tokio-rs/tokio
+- `tracing 0.1.45` — https://github.com/tokio-rs/tracing
+- `tracing-attributes 0.1.32` — https://github.com/tokio-rs/tracing
+- `tracing-core 0.1.37` — https://github.com/tokio-rs/tracing
+- `uds_windows 1.2.1` — https://github.com/haraldh/rust_uds_windows
+- `version-compare 0.2.2` — https://gitlab.com/timvisee/version-compare
 - `vswhom 0.1.0` — https://github.com/nabijaczleweli/vswhom.rs
 - `vswhom-sys 0.1.3` — https://github.com/nabijaczleweli/vswhom-sys.rs
 - `winnow 1.0.5` — https://github.com/winnow-rs/winnow
 - `winreg 0.56.0` — https://github.com/gentoo90/winreg-rs
+- `zbus 5.19.1` — https://github.com/z-galaxy/zbus/
+- `zbus_macros 5.19.1` — https://github.com/z-galaxy/zbus/
+- `zbus_names 4.3.5` — https://github.com/z-galaxy/zbus/
+- `zcheapstr 1.4.0` — https://github.com/z-galaxy/zcheapstr/
 - `zmij 1.0.23` — https://github.com/dtolnay/zmij
+- `zvariant 5.15.1` — https://github.com/z-galaxy/zbus/
+- `zvariant_derive 5.15.1` — https://github.com/z-galaxy/zbus/
+- `zvariant_utils 4.2.0` — https://github.com/z-galaxy/zbus/
 
-### MIT OR Apache-2.0 (83)
+### MIT OR Apache-2.0 (116)
 
+- `android_system_properties 0.1.7` — https://github.com/nical/android_system_properties
+- `arc-swap 1.9.5` — https://github.com/vorner/arc-swap
+- `async-broadcast 0.7.2` — https://github.com/smol-rs/async-broadcast
+- `async-recursion 1.2.0` — https://github.com/dcchut/async-recursion
+- `async-trait 0.1.95` — https://github.com/dtolnay/async-trait
 - `bitflags 2.13.2` — https://github.com/bitflags/bitflags
 - `bumpalo 3.20.4` — https://github.com/fitzgen/bumpalo
-- `cc 1.12.0` — https://github.com/rust-lang/cc-rs
+- `cc 1.16.0` — https://github.com/rust-lang/cc-rs
+- `cfg-expr 0.20.11` — https://github.com/EmbarkStudios/cfg-expr
 - `cfg-if 1.0.5` — https://github.com/rust-lang/cfg-if
 - `crc32fast 1.5.6` — https://github.com/srijs/rust-crc32fast
 - `crossbeam-channel 0.5.17` — https://github.com/crossbeam-rs/crossbeam
+- `crossbeam-queue 0.3.14` — https://github.com/crossbeam-rs/crossbeam
 - `crossbeam-utils 0.8.23` — https://github.com/crossbeam-rs/crossbeam
 - `dasp_sample 0.11.0` — https://github.com/rustaudio/sample.git
-- `find-msvc-tools 0.1.16` — https://github.com/rust-lang/cc-rs
-- `flate2 1.1.11` — https://github.com/rust-lang/flate2-rs
+- `enumflags2 0.7.12` — https://github.com/meithecatte/enumflags2
+- `enumflags2_derive 0.7.12` — https://github.com/meithecatte/enumflags2
+- `errno 0.3.15` — https://github.com/lambda-fairy/rust-errno
+- `field-offset 0.3.8` — https://github.com/Diggsey/rust-field-offset
+- `find-msvc-tools 0.1.18` — https://github.com/rust-lang/cc-rs
+- `flate2 1.2.0` — https://github.com/rust-lang/flate2-rs
+- `futures-channel 0.3.34` — https://github.com/rust-lang/futures-rs
 - `futures-core 0.3.34` — https://github.com/rust-lang/futures-rs
+- `futures-executor 0.3.34` — https://github.com/rust-lang/futures-rs
+- `futures-io 0.3.34` — https://github.com/rust-lang/futures-rs
+- `futures-macro 0.3.34` — https://github.com/rust-lang/futures-rs
 - `futures-task 0.3.34` — https://github.com/rust-lang/futures-rs
 - `futures-util 0.3.34` — https://github.com/rust-lang/futures-rs
+- `getrandom 0.4.4` — https://github.com/rust-random/getrandom
 - `hashbrown 0.17.2` — https://github.com/rust-lang/hashbrown
+- `heck 0.5.0` — https://github.com/withoutboats/heck
+- `hermit-abi 0.5.3` — https://github.com/hermit-os/hermit-rs
+- `hex 0.4.3` — https://github.com/KokaKiwi/rust-hex
 - `itoa 1.0.19` — https://github.com/dtolnay/itoa
-- `jni 0.22.4` — https://github.com/jni-rs/jni-rs
-- `jni-macros 0.22.4` — https://github.com/jni-rs/jni-rs
+- `jni 0.22.5` — https://github.com/jni-rs/jni-rs
+- `jni-macros 0.22.5` — https://github.com/jni-rs/jni-rs
 - `jni-sys 0.3.1` — https://github.com/jni-rs/jni-sys
 - `jni-sys 0.4.1` — https://github.com/jni-rs/jni-sys
 - `jni-sys-macros 0.4.1` — https://github.com/jni-rs/jni-sys
-- `js-sys 0.3.107` — https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys
+- `js-sys 0.3.108` — https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys
 - `lazy_static 1.5.1` — https://github.com/rust-lang-nursery/lazy-static.rs
-- `libc 0.2.191` — https://github.com/rust-lang/libc
+- `libc 0.2.192` — https://github.com/rust-lang/libc
 - `log 0.4.35` — https://github.com/rust-lang/log
 - `ndk 0.9.0` — https://github.com/rust-mobile/ndk
 - `ndk-context 0.1.1` — https://github.com/rust-windowing/android-ndk-rs
@@ -102,38 +186,47 @@ This document lists third-party models, vendored source code, and locked Rust cr
 - `num-complex 0.4.6` — https://github.com/rust-num/num-complex
 - `num-derive 0.4.2` — https://github.com/rust-num/num-derive
 - `num-traits 0.2.19` — https://github.com/rust-num/num-traits
+- `once_cell 1.21.4` — https://github.com/matklad/once_cell
+- `ordered-stream 0.2.1` — https://github.com/z-galaxy/ordered-stream
+- `pastey 0.2.4` — https://github.com/as1100k/pastey
+- `piper 0.2.5` — https://github.com/smol-rs/piper
 - `pkg-config 0.3.34` — https://github.com/rust-lang/pkg-config-rs
 - `proc-macro-crate 3.5.0` — https://github.com/bkchr/proc-macro-crate
-- `proc-macro2 1.0.107` — https://github.com/dtolnay/proc-macro2
+- `proc-macro2 1.0.113` — https://github.com/dtolnay/proc-macro2
 - `quote 1.0.47` — https://github.com/dtolnay/quote
 - `regex-lite 0.1.9` — https://github.com/rust-lang/regex
 - `rustc_version 0.4.1` — https://github.com/djc/rustc-version-rs
 - `rustversion 1.0.23` — https://github.com/dtolnay/rustversion
 - `semver 1.0.28` — https://github.com/dtolnay/semver
-- `serde 1.0.229` — https://github.com/serde-rs/serde
-- `serde_core 1.0.229` — https://github.com/serde-rs/serde
-- `serde_derive 1.0.229` — https://github.com/serde-rs/serde
-- `serde_json 1.0.154` — https://github.com/serde-rs/json
+- `serde 1.0.230` — https://github.com/serde-rs/serde
+- `serde_core 1.0.230` — https://github.com/serde-rs/serde
+- `serde_derive 1.0.230` — https://github.com/serde-rs/serde
+- `serde_json 1.0.157` — https://github.com/serde-rs/json
+- `serde_repr 0.1.21` — https://github.com/dtolnay/serde-repr
 - `serde_spanned 1.1.3` — https://github.com/toml-rs/toml
 - `shlex 2.0.1` — https://github.com/comex/rust-shlex
+- `signal-hook-registry 1.4.9` — https://github.com/vorner/signal-hook
 - `simdutf8 0.1.5` — https://github.com/rusticstuff/simdutf8
-- `smallvec 1.16.6` — https://github.com/smallvec/smallvec
+- `smallvec 1.16.7` — https://github.com/smallvec/smallvec
 - `syn 2.0.119` — https://github.com/dtolnay/syn
-- `syn 3.0.10` — https://github.com/dtolnay/syn
+- `syn 3.0.12` — https://github.com/dtolnay/syn
+- `system-deps 9.0.1` — https://github.com/gdesmott/system-deps
+- `task-local 0.1.1` — https://github.com/BugenZhao/task-local
+- `tempfile 3.27.0` — https://github.com/Stebalien/tempfile
 - `thiserror 1.0.69` — https://github.com/dtolnay/thiserror
-- `thiserror 2.0.21` — https://github.com/dtolnay/thiserror
+- `thiserror 2.0.27` — https://github.com/dtolnay/thiserror
 - `thiserror-impl 1.0.69` — https://github.com/dtolnay/thiserror
-- `thiserror-impl 2.0.21` — https://github.com/dtolnay/thiserror
+- `thiserror-impl 2.0.27` — https://github.com/dtolnay/thiserror
 - `toml 1.2.3+spec-1.1.0` — https://github.com/toml-rs/toml
 - `toml_datetime 1.1.3+spec-1.1.0` — https://github.com/toml-rs/toml
-- `toml_edit 0.25.21+spec-1.1.0` — https://github.com/toml-rs/toml
+- `toml_edit 0.25.22+spec-1.1.0` — https://github.com/toml-rs/toml
 - `toml_parser 1.1.7+spec-1.1.0` — https://github.com/toml-rs/toml
 - `toml_writer 1.2.0+spec-1.1.0` — https://github.com/toml-rs/toml
-- `wasm-bindgen 0.2.130` — https://github.com/wasm-bindgen/wasm-bindgen
-- `wasm-bindgen-macro 0.2.130` — https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro
-- `wasm-bindgen-macro-support 0.2.130` — https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support
-- `wasm-bindgen-shared 0.2.130` — https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared
-- `web-sys 0.3.107` — https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys
+- `wasm-bindgen 0.2.131` — https://github.com/wasm-bindgen/wasm-bindgen
+- `wasm-bindgen-macro 0.2.131` — https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro
+- `wasm-bindgen-macro-support 0.2.131` — https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support
+- `wasm-bindgen-shared 0.2.131` — https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared
+- `web-sys 0.3.108` — https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys
 - `windows 0.61.3` — https://github.com/microsoft/windows-rs
 - `windows 0.62.2` — https://github.com/microsoft/windows-rs
 - `windows-collections 0.2.0` — https://github.com/microsoft/windows-rs
@@ -145,6 +238,8 @@ This document lists third-party models, vendored source code, and locked Rust cr
 - `windows-implement 0.60.2` — https://github.com/microsoft/windows-rs
 - `windows-interface 0.59.3` — https://github.com/microsoft/windows-rs
 - `windows-link 0.1.3` — https://github.com/microsoft/windows-rs
+- `windows-link 0.100.0` — https://github.com/microsoft/windows-rs
+- `windows-link 0.101.0` — https://github.com/microsoft/windows-rs
 - `windows-link 0.2.1` — https://github.com/microsoft/windows-rs
 - `windows-numerics 0.2.0` — https://github.com/microsoft/windows-rs
 - `windows-numerics 0.3.1` — https://github.com/microsoft/windows-rs
@@ -152,9 +247,16 @@ This document lists third-party models, vendored source code, and locked Rust cr
 - `windows-result 0.4.1` — https://github.com/microsoft/windows-rs
 - `windows-strings 0.4.2` — https://github.com/microsoft/windows-rs
 - `windows-strings 0.5.1` — https://github.com/microsoft/windows-rs
+- `windows-sys 0.101.0` — https://github.com/microsoft/windows-rs
 - `windows-sys 0.61.2` — https://github.com/microsoft/windows-rs
 - `windows-threading 0.1.0` — https://github.com/microsoft/windows-rs
 - `windows-threading 0.2.1` — https://github.com/microsoft/windows-rs
+- `x11rb 0.13.2` — https://github.com/psychon/x11rb
+- `x11rb-protocol 0.13.2` — https://github.com/psychon/x11rb
+
+### MIT OR Apache-2.0 OR LGPL-2.1-or-later (1)
+
+- `r-efi 7.2.0` — https://github.com/r-efi/r-efi
 
 ### MIT OR Zlib OR Apache-2.0 (1)
 
@@ -183,15 +285,13 @@ This document lists third-party models, vendored source code, and locked Rust cr
 - `symphonia-metadata 0.6.1` — https://github.com/pdeljanov/Symphonia
 - `symphonia-opus 0.1.3` — https://github.com/jiztastamablastamarang/symphonia-opus
 
-### Unlicense OR MIT (2)
+### Unlicense (1)
 
-- `memchr 2.8.3` — https://github.com/BurntSushi/memchr
-- `winapi-util 0.1.11` — https://github.com/BurntSushi/winapi-util
+- `ksni 0.3.9` — https://github.com/iovxw/ksni
 
-### Unlicense/MIT (2)
+### Unlicense OR MIT (1)
 
-- `same-file 1.0.6` — https://github.com/BurntSushi/same-file
-- `walkdir 2.5.1` — https://github.com/BurntSushi/walkdir
+- `memchr 2.8.4` — https://github.com/BurntSushi/memchr
 
 ### Zlib OR Apache-2.0 OR MIT (17)
 
@@ -212,7 +312,6 @@ This document lists third-party models, vendored source code, and locked Rust cr
 - `objc2-io-surface 0.3.2` — https://github.com/madsmtm/objc2
 - `objc2-metal 0.3.2` — https://github.com/madsmtm/objc2
 - `objc2-quartz-core 0.3.2` — https://github.com/madsmtm/objc2
-
 ## 3. Silero VAD License (MIT)
 
 ```text

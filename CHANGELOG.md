@@ -1,5 +1,22 @@
 # История изменений (Changelog)
 
+## [1.1.0] - 2026-12-28
+
+### Добавлено
+- **7 языков интерфейса (`src/i18n.rs`):** автоопределение языка ОС (`Auto`: `GetUserDefaultUILanguage` на Windows, `LC_ALL` / `LC_MESSAGES` / `LANG` на Unix) и мгновенное переключение без перезапуска между русским, английским, украинским, немецким, французским, испанским и упрощённым китайским в окнах настроек, импорта, оверлее и меню трея.
+- **Документация на 7 языках:** английский корневой [README.md](README.md) и переводы в `docs/` (`README.ru.md`, `README.uk.md`, `README.de.md`, `README.fr.md`, `README.es.md`, `README.zh.md`) с общей панелью переключения языка.
+- **Нативный порт для Linux x86_64:**
+  - Графический интерфейс на **GTK 4** (`gtk4-rs`: оверлей диктовки, окно настроек с 4 вкладками и перетаскиванием файлов, окно импорта `.txt`/`.srt`) и системный трей через **`ksni`** (`StatusNotifierItem`).
+  - Глобальный перехват горячих клавиш через **`x11rb`** (X11 / XWayland) с автоматическим переходом в режим IPC на чистом Wayland.
+  - Поддержка буфера обмена и живой печати для Wayland (`wl-clipboard`, `wtype` / `ydotool`) и X11 (`xclip` / `xsel`, `xdotool`).
+  - Одноэкземплярный IPC через Unix-сокет и флаги CLI: `--toggle`, `--cancel`, `--settings`, `--help` (`-h`), `--version` (`-V`).
+  - Автозапуск через XDG (`~/.config/autostart/slovotok.desktop`), звуковые сигналы (`pw-play` / `paplay` / `aplay`), загрузка моделей и обновлений через `curl` и `sha256sum`, скрипт `scripts/fetch-models.sh`.
+  - Сборка, тестирование и публикация `slovotok-linux-x86_64.tar.gz` (включая `slovotok.desktop`, `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES.md`) в GitHub Actions CI и Release.
+
+### Изменено
+- **Улучшена поддержка CJK/Unicode в рендерере Windows (`DirectWrite`):** используется нейтральная локаль `""` вместо `"ru-RU"` для корректного fallback-шрифта (включая китайский).
+- **Обновлена версия пакета и атрибуция:** `1.1.0` в `Cargo.toml`, дополнены `NOTICE` и `CHANGELOG.md`.
+
 ## [1.0.1] - 2026-12-28
 
 ### Исправлено

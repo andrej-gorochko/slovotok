@@ -285,7 +285,7 @@ impl CanvasResources {
                             trim: bool|
              -> Result<IDWriteTextFormat, String> {
                 let face = wide_null("Segoe UI");
-                let locale = wide_null("ru-RU");
+                let locale = wide_null("");
                 let fmt = dwrite
                     .CreateTextFormat(
                         PCWSTR(face.as_ptr()),
@@ -533,6 +533,7 @@ pub fn draw_keycaps(
     bounds: RectF,
     caps: &[String],
     capturing: bool,
+    capturing_label: &str,
     palette: &ThemePalette,
 ) {
     let start_x = bounds.left;
@@ -550,13 +551,7 @@ pub fn draw_keycaps(
                 rt.DrawRoundedRectangle(&rr, &stroke, 1.0, None);
             }
         }
-        draw_text(
-            rt,
-            "Нажмите клавиши…",
-            &res.fmt_keycap,
-            pill,
-            palette.accent,
-        );
+        draw_text(rt, capturing_label, &res.fmt_keycap, pill, palette.accent);
         return;
     }
 

@@ -70,10 +70,28 @@ mod imp {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(unix, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IpcCommand {
+    ShowSettings,
+    ToggleDictation,
+    CancelDictation,
+}
+
+#[cfg(any(unix, test))]
+pub fn parse_ipc_command(raw: &str) -> Option<IpcCommand> {
+    match raw.trim() {
+        "SHOW_SETTINGS" => Some(IpcCommand::ShowSettings),
+        "TOGGLE_DICTATION" => Some(IpcCommand::ToggleDictation),
+        "CANCEL_DICTATION" => Some(IpcCommand::CancelDictation),
+        _ => None,
+    }
+}
+
+#[cfg(unix)]
 mod imp {
     use std::fs::{self, File, OpenOptions};
-    use std::io::{Read, Write};
+    use std::io::{ErrorKind, Read, Write};
     use std::os::fd::AsRawFd;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
@@ -82,9 +100,12 @@ mod imp {
     use std::thread::{self, JoinHandle};
     use std::time::Duration;
 
+    use super::{IpcCommand, parse_ipc_command};
     use crate::storage::paths;
 
-    static SHOW_SETTINGS_CB: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+    type IpcHandler = Arc<dyn Fn(IpcCommand) + Send + Sync>;
+
+    static IPC_CB: Mutex<Option<IpcHandler>> = Mutex::new(None);
 
     pub struct SingleInstanceGuard {
         _lock_file: File,
@@ -94,11 +115,20 @@ mod imp {
     }
 
     impl SingleInstanceGuard {
-        /// Регистрирует обработчик активации настроек от повторного запуска приложения.
-        pub fn set_show_settings_handler(&self, handler: Arc<dyn Fn() + Send + Sync>) {
-            if let Ok(mut guard) = SHOW_SETTINGS_CB.lock() {
+        /// Регистрирует обработчик IPC-команд (`SHOW_SETTINGS`, `TOGGLE_DICTATION`, `CANCEL_DICTATION`).
+        pub fn set_ipc_handler(&self, handler: Arc<dyn Fn(IpcCommand) + Send + Sync>) {
+            if let Ok(mut guard) = IPC_CB.lock() {
                 *guard = Some(handler);
             }
+        }
+
+        /// Регистрирует обработчик активации настроек от повторного запуска приложения.
+        pub fn set_show_settings_handler(&self, handler: Arc<dyn Fn() + Send + Sync>) {
+            self.set_ipc_handler(Arc::new(move |cmd| {
+                if cmd == IpcCommand::ShowSettings {
+                    handler();
+                }
+            }));
         }
     }
 
@@ -110,7 +140,7 @@ mod imp {
                 let _ = join.join();
             }
             let _ = fs::remove_file(&self.sock_path);
-            if let Ok(mut guard) = SHOW_SETTINGS_CB.lock() {
+            if let Ok(mut guard) = IPC_CB.lock() {
                 *guard = None;
             }
         }
@@ -121,6 +151,34 @@ mod imp {
         AlreadyRunning,
     }
 
+    /// Отправляет IPC-команду уже запущенному экземпляру.
+    /// Возвращает `Ok(true)`, если команда доставлена, или `Ok(false)`, если экземпляр не запущен.
+    pub fn send_ipc_command(cmd: &str) -> Result<bool, String> {
+        let dir = paths::app_data_dir()
+            .map_err(|e| format!("Не удалось определить каталог данных: {e}"))?;
+        let sock_path = dir.join("slovotok.sock");
+        let mut stream = match UnixStream::connect(&sock_path) {
+            Ok(stream) => stream,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                ) =>
+            {
+                return Ok(false);
+            }
+            Err(err) => {
+                return Err(format!("Не удалось подключиться к IPC-сокету: {err}"));
+            }
+        };
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));
+        let payload = format!("{}\n", cmd.trim());
+        stream
+            .write_all(payload.as_bytes())
+            .map_err(|e| format!("Не удалось отправить IPC-команду: {e}"))?;
+        Ok(true)
+    }
+
     /// Проверяет, запущен ли уже экземпляр приложения; при наличии — просит его показать окно настроек.
     pub fn acquire_or_notify_existing() -> Result<InstanceCheck, String> {
         let dir = paths::app_data_dir()
@@ -128,8 +186,8 @@ mod imp {
         fs::create_dir_all(&dir)
             .map_err(|e| format!("Не удалось создать каталог данных: {e}"))?;
 
-        let lock_path = dir.join("dictor.lock");
-        let sock_path = dir.join("dictor.sock");
+        let lock_path = dir.join("slovotok.lock");
+        let sock_path = dir.join("slovotok.sock");
 
         let lock_file = OpenOptions::new()
             .create(true)
@@ -143,13 +201,10 @@ mod imp {
         if rc != 0 {
             let err = std::io::Error::last_os_error();
             if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
-                if let Ok(mut stream) = UnixStream::connect(&sock_path) {
-                    let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));
-                    let _ = stream.write_all(b"SHOW_SETTINGS\n");
-                }
+                let _ = send_ipc_command("SHOW_SETTINGS");
                 return Ok(InstanceCheck::AlreadyRunning);
             }
-            return Err(format!("Не удалось проверить запуск Диктора: {err}"));
+            return Err(format!("Не удалось проверить запуск Словотока: {err}"));
         }
 
         let _ = fs::remove_file(&sock_path);
@@ -166,13 +221,14 @@ mod imp {
                         break;
                     }
                     let mut stream = stream;
-                    let mut buf = [0_u8; 32];
+                    let mut buf = [0_u8; 64];
                     if let Ok(n) = stream.read(&mut buf)
-                        && std::str::from_utf8(&buf[..n]).is_ok_and(|s| s.contains("SHOW_SETTINGS"))
-                        && let Ok(guard) = SHOW_SETTINGS_CB.lock()
+                        && let Ok(text) = std::str::from_utf8(&buf[..n])
+                        && let Some(cmd) = parse_ipc_command(text)
+                        && let Ok(guard) = IPC_CB.lock()
                         && let Some(cb) = guard.as_ref()
                     {
-                        cb();
+                        cb(cmd);
                     }
                 }
             })
@@ -190,3 +246,28 @@ mod imp {
 pub use imp::{InstanceCheck, SingleInstanceGuard, acquire_or_notify_existing};
 #[cfg(target_os = "windows")]
 pub use imp::CONTROLLER_WINDOW_CLASS;
+#[cfg(unix)]
+pub use imp::send_ipc_command;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_known_ipc_commands() {
+        assert_eq!(
+            parse_ipc_command("SHOW_SETTINGS\n"),
+            Some(IpcCommand::ShowSettings)
+        );
+        assert_eq!(
+            parse_ipc_command("  TOGGLE_DICTATION\r\n"),
+            Some(IpcCommand::ToggleDictation)
+        );
+        assert_eq!(
+            parse_ipc_command("CANCEL_DICTATION"),
+            Some(IpcCommand::CancelDictation)
+        );
+        assert_eq!(parse_ipc_command("UNKNOWN"), None);
+        assert_eq!(parse_ipc_command(""), None);
+    }
+}

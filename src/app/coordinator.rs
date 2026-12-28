@@ -24,6 +24,10 @@ use crate::clipboard::paste::{
 };
 use crate::hotkey::PlatformKeyboardHook;
 use crate::hotkey::state::HotkeyCommand;
+use crate::i18n::{
+    fmt_active_pack, fmt_imp_recognizing, fmt_notice_input_mode, fmt_notice_language,
+    fmt_notice_ui_language, fmt_pack_deleted, fmt_pack_error, fmt_pack_installed, tr,
+};
 use crate::storage::autostart::sync_autostart;
 use crate::storage::config::{InsertMode, UserConfig};
 use crate::storage::dictionary::DictionaryConfig;
@@ -33,7 +37,7 @@ use crate::storage::logger::{LogLevel, log_event};
 use crate::storage::paths;
 use crate::storage::recordings::{self, Recording};
 use crate::ui::icon::IconState;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use crate::ui::SettingsTab;
 use crate::ui::{
     HOTKEY_CAPTURE_RX, ImportAction, ImportWindow, OverlayModel, OverlayPhase, OverlayWindow,
@@ -65,6 +69,9 @@ impl WakeHandle {
 #[cfg(target_os = "macos")]
 use crate::ui::macos::WakeHandle;
 
+#[cfg(target_os = "linux")]
+use crate::ui::linux::WakeHandle;
+
 fn spawn_wake_bridge<T: Send + 'static>(
     name: &str,
     rx: Receiver<T>,
@@ -90,8 +97,10 @@ enum InternalEvent {
     Model(ModelManagerEvent),
     Settings(SettingsAction),
     Import(ImportAction),
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Tray(TrayAction),
+    #[cfg(target_os = "linux")]
+    ShowSettings,
     PasteFinished {
         session_id: u64,
         outcome: PasteOutcome,
@@ -128,10 +137,15 @@ pub fn run_application(
         Err("В этой сборке настроен Windows-интерфейс Словоток.".into())
     }
 
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        linux_runner::run(engine, instance_guard)
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let _ = (engine, instance_guard);
-        Err("Платформа не поддерживается".into())
+        Err("Unsupported platform".into())
     }
 }
 
@@ -230,13 +244,21 @@ impl AppCoordinator {
 
     pub(crate) fn on_startup(&mut self) {
         if self.recovered_draft {
-            self.show_status(OverlayPhase::Notice(
-                "Черновик восстановлен в истории.".into(),
-            ));
+            let msg = tr(self.config.ui_language).notice_draft_recovered.to_string();
+            self.show_status(OverlayPhase::Notice(msg));
         }
         if !self.config.first_run_completed {
             self.settings.show_tab(&self.config, SettingsTab::Dictation);
         }
+    }
+
+    fn apply_ui_language(&mut self) {
+        let lang = self.config.ui_language;
+        self.tray.set_ui_language(lang);
+        self.overlay.set_ui_language(lang);
+        self.settings.set_ui_language(lang);
+        self.import.set_ui_language(lang);
+        self.set_tray_state();
     }
 
     fn refresh_installed_packs(&mut self) {
@@ -255,6 +277,7 @@ impl AppCoordinator {
             .set_installed_packs(self.installed_packs.clone(), self.installed_langs.clone());
         self.import
             .set_installed_languages(self.installed_langs.clone());
+        self.sync_linux_tray_menu();
     }
 
     fn push_runtime_settings_to_asr(&self) {
@@ -293,8 +316,10 @@ impl AppCoordinator {
                 InternalEvent::Model(mev) => self.on_model_event(mev),
                 InternalEvent::Settings(sact) => self.on_settings_action(sact),
                 InternalEvent::Import(action) => self.on_import_action(action),
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 InternalEvent::Tray(act) => self.on_tray_action(act),
+                #[cfg(target_os = "linux")]
+                InternalEvent::ShowSettings => self.settings.show(&self.config),
                 InternalEvent::PasteFinished {
                     session_id,
                     outcome,
@@ -305,6 +330,17 @@ impl AppCoordinator {
 
     fn on_tray_action(&mut self, act: TrayAction) {
         match act {
+            TrayAction::ToggleDictation => {
+                if self.state == DictationState::Idle && !self.paused {
+                    self.stop_mic_test();
+                    self.start_dictation();
+                } else if self.state == DictationState::Capturing {
+                    let target = current_target();
+                    let was_listening = self.overlay_model.phase == OverlayPhase::Listening;
+                    self.stop_capture(target, false);
+                    chime::play_stop(self.config.sound_cues && was_listening);
+                }
+            }
             TrayAction::OpenSettings => self.settings.show_tab(&self.config, SettingsTab::Dictation),
             TrayAction::OpenLanguages => {
                 self.settings.show_tab(&self.config, SettingsTab::Languages)
@@ -317,10 +353,12 @@ impl AppCoordinator {
                 self.config.insert_mode = mode;
                 let _ = self.config.save_default_location();
                 self.settings.sync_config(&self.config);
-                self.show_status(OverlayPhase::Notice(format!(
-                    "Способ ввода: {}",
-                    mode.label_ru()
-                )));
+                self.sync_linux_tray_menu();
+                let msg = fmt_notice_input_mode(
+                    self.config.ui_language,
+                    mode.label(self.config.ui_language),
+                );
+                self.show_status(OverlayPhase::Notice(msg));
             }
             TrayAction::SetLanguage(pref) => {
                 if let crate::storage::config::LanguagePreference::Fixed(code) = &pref
@@ -336,13 +374,28 @@ impl AppCoordinator {
                 let _ = self.config.save_default_location();
                 self.push_runtime_settings_to_asr();
                 self.settings.sync_config(&self.config);
+                self.sync_linux_tray_menu();
                 let label = match &self.config.language_preference {
-                    crate::storage::config::LanguagePreference::Auto => "Авто (tinylid)".to_string(),
+                    crate::storage::config::LanguagePreference::Auto => {
+                        format!("{} (tinylid)", tr(self.config.ui_language).lang_auto_word)
+                    }
                     crate::storage::config::LanguagePreference::Fixed(c) => {
                         crate::asr::catalog::lang_label_with_code(c)
                     }
                 };
-                self.show_status(OverlayPhase::Notice(format!("Язык: {label}")));
+                self.show_status(OverlayPhase::Notice(fmt_notice_language(
+                    self.config.ui_language,
+                    &label,
+                )));
+            }
+            TrayAction::SetUiLanguage(lang) => {
+                self.config.ui_language = lang;
+                let _ = self.config.save_default_location();
+                self.apply_ui_language();
+                self.show_status(OverlayPhase::Notice(fmt_notice_ui_language(
+                    lang,
+                    lang.short_label(),
+                )));
             }
             TrayAction::ImportAudio => self.import.show(self.config.language_preference.clone()),
             TrayAction::TogglePause => self.toggle_pause(),
@@ -373,12 +426,14 @@ impl AppCoordinator {
                         self.refresh_installed_packs();
                         self.settings.finish_pack_download(
                             &pack_id,
-                            Some(format!("Пакет {pack_id} установлен и готов к работе.")),
+                            Some(fmt_pack_installed(self.config.ui_language, &pack_id)),
                         );
                     }
                     Err(err) => {
-                        self.settings
-                            .finish_pack_download(&pack_id, Some(format!("Ошибка {pack_id}: {err}")));
+                        self.settings.finish_pack_download(
+                            &pack_id,
+                            Some(fmt_pack_error(self.config.ui_language, &pack_id, &err)),
+                        );
                     }
                 }
             }
@@ -387,7 +442,7 @@ impl AppCoordinator {
                     self.asr.send(AsrCommand::EvictPack(pack_id.clone()));
                     self.refresh_installed_packs();
                     self.settings
-                        .set_pack_status(Some(format!("Пакет {pack_id} удалён.")));
+                        .set_pack_status(Some(fmt_pack_deleted(self.config.ui_language, &pack_id)));
                 }
                 Err(err) => {
                     self.settings.set_pack_status(Some(err));
@@ -401,6 +456,8 @@ impl AppCoordinator {
         unsafe {
             windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(0);
         }
+        #[cfg(target_os = "linux")]
+        linux_runner::request_quit();
     }
 
     fn drain_audio(&mut self) {
@@ -428,7 +485,11 @@ impl AppCoordinator {
                 "audio",
                 "Hands-free capture reached the 15 minute limit",
             );
-            self.session_status = Some(OverlayPhase::Notice("15 минут записи сохранены.".into()));
+            self.session_status = Some(OverlayPhase::Notice(
+                tr(self.config.ui_language)
+                    .notice_hands_free_limit
+                    .to_string(),
+            ));
             self.stop_capture(self.original_target(), false);
             chime::play_stop(self.config.sound_cues);
         }
@@ -451,12 +512,31 @@ impl AppCoordinator {
         } else {
             IconState::Idle
         };
-        self.tray
-            .set_state(icon, &self.config.hotkey.display_label());
+        self.tray.set_state(
+            icon,
+            &self.config.hotkey.display_label_for(self.config.ui_language),
+        );
+        self.sync_linux_tray_menu();
     }
+
+    #[cfg(target_os = "linux")]
+    fn sync_linux_tray_menu(&mut self) {
+        self.tray.sync_menu_state(
+            self.paused,
+            self.config.insert_mode,
+            &self.config.language_preference,
+            &self.installed_langs,
+            &self.history.items,
+            self.config.ui_language,
+        );
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn sync_linux_tray_menu(&mut self) {}
 
     fn sync_history_ui(&mut self) {
         self.settings.set_history(self.history.items.clone());
+        self.sync_linux_tray_menu();
     }
 
     fn toggle_pause(&mut self) {
@@ -603,7 +683,7 @@ impl AppCoordinator {
                 .as_ref()
                 .is_some_and(|recording| recording.has_audio())
             {
-                warning.push_str(" Принятый звук сохранён в папке записей.");
+                warning.push_str(tr(self.config.ui_language).err_audio_saved_suffix);
             }
             self.session_status = Some(OverlayPhase::Error(warning));
         }
@@ -647,14 +727,20 @@ impl AppCoordinator {
                 self.begin_asr(recording);
                 self.overlay_model.live_text.clear();
                 self.session_status = Some(OverlayPhase::Notice(
-                    "Запись распознана. Текст доступен в истории и папке записей.".into(),
+                    tr(self.config.ui_language)
+                        .notice_recording_recovered
+                        .to_string(),
                 ));
                 self.begin_finalization(None);
             }
-            Ok(None) => self.show_status(OverlayPhase::Notice("Нет незавершённых записей".into())),
-            Err(error) => self.show_status(OverlayPhase::Error(format!(
-                "Не удалось открыть сохранённую запись: {error}"
-            ))),
+            Ok(None) => {
+                let msg = tr(self.config.ui_language).notice_no_unfinished.to_string();
+                self.show_status(OverlayPhase::Notice(msg));
+            }
+            Err(error) => {
+                let prefix = tr(self.config.ui_language).err_open_saved_recording;
+                self.show_status(OverlayPhase::Error(format!("{prefix}: {error}")));
+            }
         }
     }
 
@@ -664,7 +750,10 @@ impl AppCoordinator {
             Ok(folder)
         });
         match path {
-            Ok(folder) => self.open_shell_path(&folder, "Не удалось открыть папку записей"),
+            Ok(folder) => {
+                let err_msg = tr(self.config.ui_language).err_open_recordings;
+                self.open_shell_path(&folder, err_msg);
+            }
             Err(error) => self.show_status(OverlayPhase::Error(error.to_string())),
         }
     }
@@ -696,7 +785,13 @@ impl AppCoordinator {
                 self.show_status(OverlayPhase::Error(err_msg.into()));
             }
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "linux")]
+        {
+            if std::process::Command::new("xdg-open").arg(path).spawn().is_err() {
+                self.show_status(OverlayPhase::Error(err_msg.into()));
+            }
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         {
             let _ = (path, err_msg);
         }
@@ -748,14 +843,16 @@ impl AppCoordinator {
                 });
                 if !transcript_saved && !text.trim().is_empty() {
                     self.session_status = Some(OverlayPhase::Error(
-                        "Не удалось записать TXT. WAV можно распознать повторно.".into(),
+                        tr(self.config.ui_language).err_save_txt_wav.to_string(),
                     ));
                 }
                 if text.trim().is_empty() {
                     self.live_typer = None;
                     if matches!(self.session_status, Some(OverlayPhase::Notice(_))) {
                         self.session_status = Some(OverlayPhase::Notice(
-                            "В записи нет распознанной речи".into(),
+                            tr(self.config.ui_language)
+                                .notice_recording_empty
+                                .to_string(),
                         ));
                     }
                     self.end_session();
@@ -813,7 +910,7 @@ impl AppCoordinator {
                         self.on_paste_finished(
                             session_id,
                             PasteOutcome::Failed(
-                                "Не удалось запустить вставку. Фраза доступна в истории.".into(),
+                                tr(self.config.ui_language).err_paste_spawn.to_string(),
                             ),
                         );
                     }
@@ -822,8 +919,8 @@ impl AppCoordinator {
             AsrUiEvent::Failed { session_id, error } if session_id == self.active_session_id => {
                 self.asr_failed = true;
                 self.live_typer = None;
-                let status =
-                    OverlayPhase::Error(format!("{error}. Звук доступен в папке записей."));
+                let suffix = tr(self.config.ui_language).err_audio_in_recordings_suffix;
+                let status = OverlayPhase::Error(format!("{error}{suffix}"));
                 self.session_status = Some(status.clone());
                 if self.active_audio.is_none() {
                     self.end_session();
@@ -846,7 +943,9 @@ impl AppCoordinator {
             }
             PasteOutcome::SentRestoreFailed => {
                 self.session_status = Some(OverlayPhase::Notice(
-                    "Ввод отправлен. Не удалось восстановить буфер обмена.".into(),
+                    tr(self.config.ui_language)
+                        .notice_paste_restore_failed
+                        .to_string(),
                 ));
             }
             PasteOutcome::EmptySkipped
@@ -898,6 +997,7 @@ impl AppCoordinator {
                 self.on_import_action(ImportAction::Drop(path));
             }
             SettingsAction::ConfigUpdated(new_cfg) => {
+                let ui_lang_changed = new_cfg.ui_language != self.config.ui_language;
                 let autostart_changed = new_cfg.autostart != self.config.autostart;
                 let device_changed = new_cfg.input_device_id != self.config.input_device_id;
                 let hotkey_changed = new_cfg.hotkey != self.config.hotkey
@@ -916,12 +1016,15 @@ impl AppCoordinator {
                 );
                 self.overlay_model.show_live_text = self.config.show_live_text;
                 self.push_runtime_settings_to_asr();
-                self.set_tray_state();
+                if ui_lang_changed {
+                    self.apply_ui_language();
+                } else {
+                    self.set_tray_state();
+                }
 
                 if autostart_changed && let Err(error) = sync_autostart(self.config.autostart) {
-                    self.show_status(OverlayPhase::Error(format!(
-                        "Не удалось настроить автозапуск. {error}"
-                    )));
+                    let prefix = tr(self.config.ui_language).err_autostart;
+                    self.show_status(OverlayPhase::Error(format!("{prefix} {error}")));
                 }
                 if device_changed && self.mic_test_audio.is_some() {
                     self.start_mic_test();
@@ -938,7 +1041,8 @@ impl AppCoordinator {
                     if !path.exists() {
                         let _ = self.dictionary.save_to(&path);
                     }
-                    self.open_shell_path(&path, "Не удалось открыть dictionary.json");
+                    let err_msg = tr(self.config.ui_language).err_open_dict;
+                    self.open_shell_path(&path, err_msg);
                 }
             }
             SettingsAction::DownloadPack(pack_id) => {
@@ -971,16 +1075,17 @@ impl AppCoordinator {
                     let _ = self.config.save_default_location();
                     self.push_runtime_settings_to_asr();
                     self.settings.sync_config(&self.config);
-                    self.settings.set_pack_status(Some(format!(
-                        "Активный пакет: {}",
-                        self.config.active_pack_id
+                    self.settings.set_pack_status(Some(fmt_active_pack(
+                        self.config.ui_language,
+                        &self.config.active_pack_id,
                     )));
                 }
             }
             SettingsAction::CopyHistoryItem(id) => {
                 if let Some(item) = self.history.items.iter().find(|i| i.id == id) {
                     let _ = copy_text_to_clipboard(&item.text);
-                    self.show_status(OverlayPhase::Notice("Скопировано в буфер обмена.".into()));
+                    let msg = tr(self.config.ui_language).notice_copied.to_string();
+                    self.show_status(OverlayPhase::Notice(msg));
                 }
             }
             SettingsAction::DeleteHistoryItem(id) => {
@@ -1032,20 +1137,20 @@ impl AppCoordinator {
             ImportAction::Cancel => {
                 if let Some(flag) = &self.import_cancel {
                     flag.store(true, Ordering::Release);
-                    self.import.report("Отмена распознавания…");
+                    self.import.report(tr(self.config.ui_language).imp_cancelling);
                 }
             }
             ImportAction::Copy => match self.import.copy() {
-                Ok(()) => self.import.report("Текст скопирован."),
+                Ok(()) => self.import.report(tr(self.config.ui_language).imp_copied),
                 Err(error) => self.import.report(&error),
             },
             ImportAction::SaveTxt => match self.import.save_txt() {
-                Ok(true) => self.import.report("Текст сохранён в TXT."),
+                Ok(true) => self.import.report(tr(self.config.ui_language).imp_saved_txt),
                 Ok(false) => {}
                 Err(error) => self.import.report(&error),
             },
             ImportAction::SaveSrt => match self.import.save_srt() {
-                Ok(true) => self.import.report("Субтитры сохранены в SRT."),
+                Ok(true) => self.import.report(tr(self.config.ui_language).imp_saved_srt),
                 Ok(false) => {}
                 Err(error) => self.import.report(&error),
             },
@@ -1054,9 +1159,7 @@ impl AppCoordinator {
 
     fn start_file_import(&mut self, path: PathBuf) {
         if self.import_cancel.is_some() {
-            self.import.report(
-                "Файл уже обрабатывается. Дождитесь результата или отмените распознавание.",
-            );
+            self.import.report(tr(self.config.ui_language).imp_busy);
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1067,7 +1170,8 @@ impl AppCoordinator {
             .file_name()
             .unwrap_or(path.as_os_str())
             .to_string_lossy();
-        self.import.report(&format!("Распознаю {name}…"));
+        self.import
+            .report(&fmt_imp_recognizing(self.config.ui_language, &name));
         self.asr.send(AsrCommand::TranscribeFile {
             path,
             language: self.import.language(),
@@ -1258,9 +1362,14 @@ mod win32_runner {
         )?;
 
         let mut tray = TrayController::install(hwnd)?;
-        tray.set_state(IconState::Idle, &config.hotkey.display_label());
+        tray.set_ui_language(config.ui_language);
+        tray.set_state(
+            IconState::Idle,
+            &config.hotkey.display_label_for(config.ui_language),
+        );
 
-        let overlay = OverlayWindow::create()?;
+        let mut overlay = OverlayWindow::create()?;
+        overlay.set_ui_language(config.ui_language);
         let settings = SettingsWindow::create(
             config.clone(),
             dictionary.clone(),
@@ -1278,6 +1387,7 @@ mod win32_runner {
             InternalEvent::Import,
         )?;
         let import = ImportWindow::create(import_tx)?;
+        import.set_ui_language(config.ui_language);
         import.set_installed_languages(installed_langs.clone());
 
         Ok(AppCoordinator {
@@ -1385,5 +1495,291 @@ mod win32_runner {
                 _ => DefWindowProcW(hwnd, msg, wparam, lparam),
             }
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux_runner {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use crossbeam_channel::{Receiver, Sender, unbounded};
+    use gtk4::gio::prelude::*;
+    use gtk4::{Application, gio, glib};
+
+    use super::{AppCoordinator, DictationState, InternalEvent, WakeHandle, spawn_wake_bridge};
+    use crate::app::single_instance::{IpcCommand, SingleInstanceGuard};
+    use crate::asr::engine::AsrEngine;
+    use crate::asr::model_manager::{ModelManagerHandle, installed_languages, installed_pack_ids};
+    use crate::asr::worker::AsrWorkerHandle;
+    use crate::hotkey::PlatformKeyboardHook;
+    use crate::hotkey::linux_hook::LinuxKeyboardHook;
+    use crate::hotkey::state::HotkeyCommand;
+    use crate::ui::icon::IconState;
+    use crate::ui::{
+        ImportWindow, OverlayModel, OverlayWindow, SettingsAction, SettingsWindow, TrayAction,
+        TrayController,
+    };
+
+    thread_local! {
+        static GTK_APP: RefCell<Option<Application>> = const { RefCell::new(None) };
+    }
+
+    pub fn request_quit() {
+        let app = GTK_APP.with(|slot| slot.borrow().clone());
+        if let Some(app) = app {
+            app.quit();
+        }
+    }
+
+    pub fn run(engine: AsrEngine, instance_guard: &SingleInstanceGuard) -> Result<(), String> {
+        let app = Application::builder()
+            .application_id("io.github.andrej_gorochko.slovotok")
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+
+        GTK_APP.with(|slot| {
+            *slot.borrow_mut() = Some(app.clone());
+        });
+
+        let (event_tx, event_rx) = unbounded::<InternalEvent>();
+        let wake = WakeHandle;
+
+        {
+            let tx_ipc = event_tx.clone();
+            instance_guard.set_ipc_handler(Arc::new(move |cmd| match cmd {
+                IpcCommand::ShowSettings => {
+                    let _ = tx_ipc.send(InternalEvent::ShowSettings);
+                    wake.post();
+                }
+                IpcCommand::ToggleDictation => LinuxKeyboardHook::trigger_external_toggle(),
+                IpcCommand::CancelDictation => LinuxKeyboardHook::trigger_external_cancel(),
+            }));
+        }
+
+        let engine_slot = Rc::new(RefCell::new(Some(engine)));
+        let events_slot = Rc::new(RefCell::new(Some((event_tx, event_rx))));
+        let coordinator: Rc<RefCell<Option<AppCoordinator>>> = Rc::new(RefCell::new(None));
+        let hold_guard: Rc<RefCell<Option<gio::ApplicationHoldGuard>>> =
+            Rc::new(RefCell::new(None));
+        let timer_id: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+        let init_err: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+
+        {
+            let engine_slot = engine_slot.clone();
+            let events_slot = events_slot.clone();
+            let coordinator = coordinator.clone();
+            let hold_guard = hold_guard.clone();
+            let timer_id = timer_id.clone();
+            let init_err = init_err.clone();
+
+            app.connect_activate(move |gtk_app| {
+                let Some(engine) = engine_slot.borrow_mut().take() else {
+                    return;
+                };
+                let Some((event_tx, event_rx)) = events_slot.borrow_mut().take() else {
+                    return;
+                };
+
+                *hold_guard.borrow_mut() = Some(gtk_app.hold());
+
+                match new_linux_coordinator(engine, event_tx, event_rx) {
+                    Ok(mut coord) => {
+                        coord.sync_linux_tray_menu();
+                        coord.on_startup();
+                        coord.drain_events();
+                        *coordinator.borrow_mut() = Some(coord);
+
+                        let coord_wake = coordinator.clone();
+                        crate::ui::linux::install_wake_callback(move || {
+                            if let Ok(mut guard) = coord_wake.try_borrow_mut()
+                                && let Some(app_coord) = guard.as_mut()
+                            {
+                                app_coord.drain_events();
+                            }
+                        });
+
+                        let coord_tick = coordinator.clone();
+                        let src = glib::timeout_add_local(Duration::from_millis(33), move || {
+                            if let Ok(mut guard) = coord_tick.try_borrow_mut()
+                                && let Some(app_coord) = guard.as_mut()
+                            {
+                                app_coord.on_ui_tick();
+                            }
+                            glib::ControlFlow::Continue
+                        });
+                        *timer_id.borrow_mut() = Some(src);
+                    }
+                    Err(err) => {
+                        *init_err.borrow_mut() = Some(err);
+                        gtk_app.quit();
+                    }
+                }
+            });
+        }
+
+        {
+            let coordinator = coordinator.clone();
+            let hold_guard = hold_guard.clone();
+            let timer_id = timer_id.clone();
+            app.connect_shutdown(move |_| {
+                crate::ui::linux::clear_wake_callback();
+                if let Some(id) = timer_id.borrow_mut().take() {
+                    id.remove();
+                }
+                drop(coordinator.borrow_mut().take());
+                drop(hold_guard.borrow_mut().take());
+                GTK_APP.with(|slot| {
+                    *slot.borrow_mut() = None;
+                });
+            });
+        }
+
+        let _ = app.run_with_args::<&str>(&[]);
+
+        if let Some(err) = init_err.borrow_mut().take() {
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn new_linux_coordinator(
+        engine: AsrEngine,
+        event_tx: Sender<InternalEvent>,
+        event_rx: Receiver<InternalEvent>,
+    ) -> Result<AppCoordinator, String> {
+        let (config, dictionary, history, draft_path, recovered_draft) =
+            AppCoordinator::init_storage();
+        let wake = WakeHandle;
+
+        let models_dir = engine.models_dir().to_path_buf();
+        let vad_path = engine.vad_path().to_path_buf();
+        let installed_packs = installed_pack_ids(&models_dir);
+        let installed_langs = installed_languages(&models_dir);
+
+        let (hk_tx, hk_rx) = unbounded::<HotkeyCommand>();
+        spawn_wake_bridge("hk-bridge", hk_rx, event_tx.clone(), wake, InternalEvent::Hotkey)?;
+
+        let hook = PlatformKeyboardHook::install(
+            config.hotkey.clone(),
+            config.trigger_mode,
+            config.hold_threshold_ms,
+            hk_tx,
+        )?;
+
+        let ev_tx_asr = event_tx.clone();
+        let asr = AsrWorkerHandle::spawn(
+            engine,
+            config.active_pack_id.clone(),
+            config.auto_detect_all_packs,
+            config.enable_paragraphing,
+            dictionary.clone(),
+            Box::new(move |ev| {
+                let _ = ev_tx_asr.send(InternalEvent::Asr(ev));
+                wake.post();
+            }),
+        );
+
+        let ev_tx_mm = event_tx.clone();
+        let model_manager = ModelManagerHandle::spawn(
+            models_dir.clone(),
+            vad_path,
+            Box::new(move |ev| {
+                let _ = ev_tx_mm.send(InternalEvent::Model(ev));
+                wake.post();
+            }),
+        );
+
+        let (set_tx, set_rx) = unbounded::<SettingsAction>();
+        spawn_wake_bridge(
+            "settings-bridge",
+            set_rx,
+            event_tx.clone(),
+            wake,
+            InternalEvent::Settings,
+        )?;
+
+        let (tray_tx, tray_rx) = unbounded::<TrayAction>();
+        spawn_wake_bridge(
+            "tray-bridge",
+            tray_rx,
+            event_tx.clone(),
+            wake,
+            InternalEvent::Tray,
+        )?;
+
+        let mut tray = TrayController::install(tray_tx, wake, config.ui_language)?;
+        tray.set_state(
+            IconState::Idle,
+            &config.hotkey.display_label_for(config.ui_language),
+        );
+
+        let mut overlay = OverlayWindow::create()?;
+        overlay.set_ui_language(config.ui_language);
+
+        let settings = SettingsWindow::create(
+            config.clone(),
+            dictionary.clone(),
+            installed_packs.clone(),
+            installed_langs.clone(),
+            history.items.clone(),
+            set_tx,
+        )?;
+
+        let (import_tx, import_rx) = unbounded();
+        spawn_wake_bridge(
+            "import-bridge",
+            import_rx,
+            event_tx.clone(),
+            wake,
+            InternalEvent::Import,
+        )?;
+        let mut import = ImportWindow::create(import_tx)?;
+        import.set_ui_language(config.ui_language);
+        import.set_installed_languages(installed_langs.clone());
+
+        Ok(AppCoordinator {
+            wake,
+            overlay_model: OverlayModel {
+                show_live_text: config.show_live_text,
+                ..Default::default()
+            },
+            config,
+            dictionary,
+            history,
+            paused: false,
+            models_dir,
+            installed_packs,
+            installed_langs,
+            pack_cancels: HashMap::new(),
+            tray,
+            overlay,
+            settings,
+            import,
+            import_cancel: None,
+            _hook: hook,
+            asr,
+            model_manager,
+            active_audio: None,
+            mic_test_audio: None,
+            paste_worker: None,
+            live_typer: None,
+            event_tx,
+            event_rx,
+            active_session_id: 0,
+            active_cancel_flag: None,
+            active_recording: None,
+            capture_started_at: None,
+            capture_target: None,
+            draft_path,
+            recovered_draft,
+            state: DictationState::Idle,
+            asr_failed: false,
+            session_status: None,
+            error_hide_ticks: 0,
+        })
     }
 }

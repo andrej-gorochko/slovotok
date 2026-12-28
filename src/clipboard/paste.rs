@@ -8,6 +8,54 @@ pub enum PasteOutcome {
     Failed(String),
 }
 
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayBackend {
+    Wayland,
+    X11,
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub fn detect_display_backend_from(
+    wayland: Option<&str>,
+    x11: Option<&str>,
+) -> Option<DisplayBackend> {
+    if wayland.is_some_and(|v| !v.trim().is_empty()) {
+        Some(DisplayBackend::Wayland)
+    } else if x11.is_some_and(|v| !v.trim().is_empty()) {
+        Some(DisplayBackend::X11)
+    } else {
+        None
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PasteCommandSpec {
+    pub program: &'static str,
+    pub args: &'static [&'static str],
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub fn paste_command_candidates(backend: DisplayBackend) -> &'static [PasteCommandSpec] {
+    match backend {
+        DisplayBackend::Wayland => &[
+            PasteCommandSpec {
+                program: "wtype",
+                args: &["-M", "ctrl", "-k", "v", "-m", "ctrl"],
+            },
+            PasteCommandSpec {
+                program: "ydotool",
+                args: &["key", "29:1", "47:1", "47:0", "29:0"],
+            },
+        ],
+        DisplayBackend::X11 => &[PasteCommandSpec {
+            program: "xdotool",
+            args: &["key", "--clearmodifiers", "ctrl+v"],
+        }],
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use std::mem::size_of;
@@ -801,4 +849,230 @@ mod imp {
     }
 }
 
+#[cfg(target_os = "linux")]
+mod imp {
+    use std::env;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    use std::thread;
+    use std::time::Duration;
+
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+
+    use super::{
+        DisplayBackend, PasteOutcome, detect_display_backend_from, paste_command_candidates,
+    };
+
+    pub type WindowTarget = u32;
+
+    fn current_backend() -> Option<DisplayBackend> {
+        let wayland = env::var("WAYLAND_DISPLAY").ok();
+        let x11 = env::var("DISPLAY").ok();
+        detect_display_backend_from(wayland.as_deref(), x11.as_deref())
+    }
+
+    fn x11_active_window() -> Option<WindowTarget> {
+        let (conn, screen_num) = x11rb::connect(None).ok()?;
+        let root = conn.setup().roots.get(screen_num)?.root;
+        if let Ok(atom_cookie) = conn.intern_atom(false, b"_NET_ACTIVE_WINDOW")
+            && let Ok(atom_reply) = atom_cookie.reply()
+            && atom_reply.atom != x11rb::NONE
+            && let Ok(prop_cookie) =
+                conn.get_property(false, root, atom_reply.atom, AtomEnum::WINDOW, 0, 1)
+            && let Ok(prop_reply) = prop_cookie.reply()
+            && let Some(mut vals) = prop_reply.value32()
+            && let Some(win) = vals.next()
+            && win != x11rb::NONE
+        {
+            return Some(win);
+        }
+        let focus = conn.get_input_focus().ok()?.reply().ok()?.focus;
+        (focus != x11rb::NONE && focus != 1).then_some(focus)
+    }
+
+    pub fn current_target() -> Option<WindowTarget> {
+        match current_backend()? {
+            DisplayBackend::Wayland => Some(1),
+            DisplayBackend::X11 => x11_active_window(),
+        }
+    }
+
+    fn copy_with_tool(program: &str, args: &[&str], text: &str) -> bool {
+        let Ok(mut child) = Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return false;
+        };
+        let wrote = child
+            .stdin
+            .take()
+            .is_some_and(|mut stdin| stdin.write_all(text.as_bytes()).is_ok());
+        let ok = child.wait().is_ok_and(|st| st.success());
+        wrote && ok
+    }
+
+    fn clipboard_copy_tools(backend: DisplayBackend) -> &'static [(&'static str, &'static [&'static str])] {
+        match backend {
+            DisplayBackend::Wayland => &[
+                ("wl-copy", &[]),
+                ("xclip", &["-selection", "clipboard"]),
+                ("xsel", &["--clipboard", "--input"]),
+            ],
+            DisplayBackend::X11 => &[
+                ("xclip", &["-selection", "clipboard"]),
+                ("xsel", &["--clipboard", "--input"]),
+            ],
+        }
+    }
+
+    fn clipboard_paste_tools(backend: DisplayBackend) -> &'static [(&'static str, &'static [&'static str])] {
+        match backend {
+            DisplayBackend::Wayland => &[
+                ("wl-paste", &["--type", "text/plain", "--no-newline"]),
+                ("xclip", &["-o", "-selection", "clipboard"]),
+                ("xsel", &["--clipboard", "--output"]),
+            ],
+            DisplayBackend::X11 => &[
+                ("xclip", &["-o", "-selection", "clipboard"]),
+                ("xsel", &["--clipboard", "--output"]),
+            ],
+        }
+    }
+
+    fn read_clipboard_text(backend: DisplayBackend) -> Option<String> {
+        for &(program, args) in clipboard_paste_tools(backend) {
+            let Ok(out) = Command::new(program)
+                .args(args)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+            else {
+                continue;
+            };
+            if out.status.success() {
+                return String::from_utf8(out.stdout).ok();
+            }
+        }
+        None
+    }
+
+    pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
+        let backend = current_backend()
+            .ok_or_else(|| "Не обнаружен дисплей-сервер Wayland или X11".to_string())?;
+        for &(program, args) in clipboard_copy_tools(backend) {
+            if copy_with_tool(program, args, text) {
+                return Ok(());
+            }
+        }
+        let hint = match backend {
+            DisplayBackend::Wayland => "wl-clipboard (wl-copy)",
+            DisplayBackend::X11 => "xclip или xsel",
+        };
+        Err(format!(
+            "Не удалось скопировать текст в буфер обмена. Установите {hint}."
+        ))
+    }
+
+    pub fn paste_text_and_restore(text: &str, target: WindowTarget) -> PasteOutcome {
+        if text.trim().is_empty() {
+            return PasteOutcome::EmptySkipped;
+        }
+        let Some(backend) = current_backend() else {
+            return PasteOutcome::Failed(
+                "Не обнаружен Wayland или X11 для вставки текста.".into(),
+            );
+        };
+
+        let previous = read_clipboard_text(backend);
+        if let Err(err) = copy_text_to_clipboard(text) {
+            return PasteOutcome::Failed(err);
+        }
+
+        if backend == DisplayBackend::X11 && x11_active_window() != Some(target) {
+            return PasteOutcome::Failed(
+                "Активное окно сменилось. Текст сохранён в буфере обмена.".into(),
+            );
+        }
+
+        let mut injected = false;
+        for spec in paste_command_candidates(backend) {
+            if Command::new(spec.program)
+                .args(spec.args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|st| st.success())
+            {
+                injected = true;
+                break;
+            }
+        }
+
+        if !injected {
+            let pkg = match backend {
+                DisplayBackend::Wayland => "wtype или ydotool",
+                DisplayBackend::X11 => "xdotool",
+            };
+            return PasteOutcome::Failed(format!(
+                "Текст скопирован в буфер обмена. Для автовставки установите {pkg}."
+            ));
+        }
+
+        thread::sleep(Duration::from_millis(220));
+
+        if read_clipboard_text(backend).as_deref() != Some(text) {
+            return PasteOutcome::SentClipboardChanged;
+        }
+        let Some(prev) = previous else {
+            return PasteOutcome::SentClipboardChanged;
+        };
+        if copy_text_to_clipboard(&prev).is_ok() {
+            PasteOutcome::PastedRestored
+        } else {
+            PasteOutcome::SentRestoreFailed
+        }
+    }
+}
+
 pub use imp::{WindowTarget, copy_text_to_clipboard, current_target, paste_text_and_restore};
+
+#[cfg(test)]
+mod linux_helper_tests {
+    use super::*;
+
+    #[test]
+    fn detects_display_backend_with_wayland_priority() {
+        assert_eq!(
+            detect_display_backend_from(Some("wayland-0"), Some(":0")),
+            Some(DisplayBackend::Wayland)
+        );
+        assert_eq!(
+            detect_display_backend_from(Some("   "), Some(":0")),
+            Some(DisplayBackend::X11)
+        );
+        assert_eq!(
+            detect_display_backend_from(None, Some(":1")),
+            Some(DisplayBackend::X11)
+        );
+        assert_eq!(detect_display_backend_from(None, None), None);
+    }
+
+    #[test]
+    fn selects_expected_paste_injector_commands() {
+        let wayland = paste_command_candidates(DisplayBackend::Wayland);
+        assert_eq!(wayland.len(), 2);
+        assert_eq!(wayland[0].program, "wtype");
+        assert_eq!(wayland[1].program, "ydotool");
+
+        let x11 = paste_command_candidates(DisplayBackend::X11);
+        assert_eq!(x11.len(), 1);
+        assert_eq!(x11[0].program, "xdotool");
+        assert!(x11[0].args.contains(&"ctrl+v"));
+    }
+}

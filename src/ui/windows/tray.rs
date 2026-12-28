@@ -1,5 +1,6 @@
 use crate::asr::catalog::lang_label_with_code;
 use crate::clipboard::paste::copy_text_to_clipboard;
+use crate::i18n::{UiLanguage, fmt_tray_press, tr};
 use crate::storage::config::{InsertMode, LanguagePreference};
 use crate::storage::history::HistoryItem;
 use super::WM_APP_TRAY_CALLBACK;
@@ -30,10 +31,13 @@ const CMD_OPEN_HISTORY: usize = 1010;
 const CMD_MODE_PASTE: usize = 1011;
 const CMD_MODE_LIVE: usize = 1012;
 const CMD_LANG_AUTO: usize = 1013;
+const CMD_TOGGLE_DICTATION: usize = 1014;
 pub const CMD_HISTORY_BASE: usize = 2000;
 const CMD_LANG_BASE: usize = 3000;
+const CMD_UI_LANG_BASE: usize = 4000;
 
 pub enum TrayAction {
+    ToggleDictation,
     OpenSettings,
     OpenLanguages,
     OpenDictionary,
@@ -41,6 +45,7 @@ pub enum TrayAction {
     TogglePause,
     SetInsertMode(InsertMode),
     SetLanguage(LanguagePreference),
+    SetUiLanguage(UiLanguage),
     CopyHistory(usize),
     OpenRecordings,
     RecoverRecording,
@@ -55,6 +60,7 @@ pub struct TrayController {
     icon_listening: HICON,
     icon_paused: HICON,
     current_state: IconState,
+    ui_lang: UiLanguage,
     installed: bool,
 }
 
@@ -105,7 +111,8 @@ impl TrayController {
             hIcon: icon_idle,
             ..Default::default()
         };
-        copy_wide_slice(&mut nid.szTip, "Словоток — Готов к диктовке");
+        let ui_lang = UiLanguage::Auto;
+        copy_wide_slice(&mut nid.szTip, tr(ui_lang).tray_ready);
 
         unsafe {
             if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
@@ -113,7 +120,7 @@ impl TrayController {
                 let _ = DestroyIcon(icon_idle_update);
                 let _ = DestroyIcon(icon_listening);
                 let _ = DestroyIcon(icon_paused);
-                return Err("Не удалось добавить иконку в системный трей".into());
+                return Err("Failed to add tray icon".into());
             }
         }
 
@@ -124,8 +131,13 @@ impl TrayController {
             icon_listening,
             icon_paused,
             current_state: IconState::Idle,
+            ui_lang,
             installed: true,
         })
+    }
+
+    pub fn set_ui_language(&mut self, lang: UiLanguage) {
+        self.ui_lang = lang;
     }
 
     pub fn set_state(&mut self, state: IconState, hotkey_label: &str) {
@@ -133,10 +145,11 @@ impl TrayController {
             return;
         }
         self.current_state = state;
+        let s = tr(self.ui_lang);
         let (hicon, tip) = match state {
-            IconState::Idle => (self.icon_idle, format!("Словоток — Нажмите {hotkey_label}")),
-            IconState::Listening => (self.icon_listening, "Словоток — Идёт запись...".to_string()),
-            IconState::Paused => (self.icon_paused, "Словоток — Перехват на паузе".to_string()),
+            IconState::Idle => (self.icon_idle, fmt_tray_press(self.ui_lang, hotkey_label)),
+            IconState::Listening => (self.icon_listening, s.tray_listening.to_string()),
+            IconState::Paused => (self.icon_paused, s.tray_paused.to_string()),
         };
         let mut nid = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -165,14 +178,16 @@ impl TrayController {
         history: &[HistoryItem],
     ) -> Option<TrayAction> {
         unsafe {
+            let s = tr(self.ui_lang);
             let menu: HMENU = CreatePopupMenu().ok()?;
             let sub_mode: HMENU = CreatePopupMenu().ok()?;
             let sub_lang: HMENU = CreatePopupMenu().ok()?;
+            let sub_ui_lang: HMENU = CreatePopupMenu().ok()?;
             let sub_history: HMENU = CreatePopupMenu().ok()?;
 
             // Подменю режима ввода
-            let paste_w = wide_null("Вставка по завершении");
-            let live_w = wide_null("Печать на лету (Toggle)");
+            let paste_w = wide_null(s.insert_paste);
+            let live_w = wide_null(s.insert_live);
             let _ = AppendMenuW(
                 sub_mode,
                 MF_STRING
@@ -196,8 +211,9 @@ impl TrayController {
                 PCWSTR(live_w.as_ptr()),
             );
 
-            // Подменю языка
-            let auto_w = wide_null("Авто (tinylid)");
+            // Подменю языка распознавания
+            let auto_label = format!("{} (tinylid)", s.lang_auto_word);
+            let auto_w = wide_null(&auto_label);
             let _ = AppendMenuW(
                 sub_lang,
                 MF_STRING
@@ -228,9 +244,22 @@ impl TrayController {
                 );
             }
 
+            // Подменю языка интерфейса
+            let ui_langs = UiLanguage::all();
+            for (idx, lang) in ui_langs.iter().enumerate() {
+                let checked = *lang == self.ui_lang;
+                let lbl_w = wide_null(&lang.menu_label());
+                let _ = AppendMenuW(
+                    sub_ui_lang,
+                    MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED },
+                    CMD_UI_LANG_BASE + idx,
+                    PCWSTR(lbl_w.as_ptr()),
+                );
+            }
+
             // Подменю истории
             if history.is_empty() {
-                let empty_w = wide_null("(Пока пусто)");
+                let empty_w = wide_null(s.tray_history_empty);
                 let _ = AppendMenuW(
                     sub_history,
                     MF_STRING | MF_GRAYED,
@@ -249,7 +278,7 @@ impl TrayController {
                     );
                 }
                 let _ = AppendMenuW(sub_history, MF_SEPARATOR, 0, PCWSTR::null());
-                let all_hist_w = wide_null("Вся история…");
+                let all_hist_w = wide_null(s.tray_all_history);
                 let _ = AppendMenuW(
                     sub_history,
                     MF_STRING,
@@ -258,18 +287,26 @@ impl TrayController {
                 );
             }
 
-            let open_w = wide_null("Настройки…");
-            let langs_w = wide_null("Языки (75)…");
-            let dict_w = wide_null("Словарь и замены…");
-            let mode_w = wide_null("Способ ввода");
-            let lang_w = wide_null("Язык распознавания");
-            let import_w = wide_null("Распознать аудиофайл…");
-            let hist_w = wide_null("История диктовок");
-            let recordings_w = wide_null("Открыть папку записей");
-            let recovery_w = wide_null("Распознать незавершённую запись");
-            let pause_w = wide_null("Пауза перехвата");
-            let exit_w = wide_null("Выход");
+            let toggle_w = wide_null(s.tray_toggle_dictation);
+            let open_w = wide_null(s.tray_settings);
+            let langs_w = wide_null(s.tray_languages);
+            let dict_w = wide_null(s.tray_dictionary);
+            let mode_w = wide_null(s.tray_input_mode);
+            let lang_w = wide_null(s.tray_rec_lang);
+            let ui_lang_w = wide_null(s.tray_ui_lang);
+            let import_w = wide_null(s.tray_import_audio);
+            let hist_w = wide_null(s.tray_history);
+            let recordings_w = wide_null(s.tray_open_recordings);
+            let recovery_w = wide_null(s.tray_recover_recording);
+            let pause_w = wide_null(s.tray_pause);
+            let exit_w = wide_null(s.tray_exit);
 
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                CMD_TOGGLE_DICTATION,
+                PCWSTR(toggle_w.as_ptr()),
+            );
             let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_SETTINGS, PCWSTR(open_w.as_ptr()));
             let _ = AppendMenuW(
                 menu,
@@ -282,6 +319,12 @@ impl TrayController {
                 MF_POPUP,
                 sub_lang.0 as usize,
                 PCWSTR(lang_w.as_ptr()),
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_POPUP,
+                sub_ui_lang.0 as usize,
+                PCWSTR(ui_lang_w.as_ptr()),
             );
             let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_LANGUAGES, PCWSTR(langs_w.as_ptr()));
             let _ = AppendMenuW(
@@ -343,6 +386,7 @@ impl TrayController {
 
             let chosen = cmd.0 as usize;
             match chosen {
+                CMD_TOGGLE_DICTATION => Some(TrayAction::ToggleDictation),
                 CMD_OPEN_SETTINGS => Some(TrayAction::OpenSettings),
                 CMD_OPEN_LANGUAGES => Some(TrayAction::OpenLanguages),
                 CMD_OPEN_DICTIONARY => Some(TrayAction::OpenDictionary),
@@ -355,6 +399,9 @@ impl TrayController {
                 CMD_OPEN_RECORDINGS => Some(TrayAction::OpenRecordings),
                 CMD_RECOVER_RECORDING => Some(TrayAction::RecoverRecording),
                 CMD_EXIT => Some(TrayAction::Exit),
+                id if id >= CMD_UI_LANG_BASE && id < CMD_UI_LANG_BASE + ui_langs.len() => {
+                    Some(TrayAction::SetUiLanguage(ui_langs[id - CMD_UI_LANG_BASE]))
+                }
                 id if id >= CMD_LANG_BASE && id < CMD_LANG_BASE + langs_shown.len() => {
                     let code = langs_shown[id - CMD_LANG_BASE].clone();
                     Some(TrayAction::SetLanguage(LanguagePreference::Fixed(code)))

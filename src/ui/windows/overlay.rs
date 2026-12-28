@@ -33,6 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::PCWSTR;
 
+use crate::i18n::{UiLanguage, tr};
 use crate::ui::theme::OverlayWaveState;
 
 const OVERLAY_CLASS: &str = "SlovotokOverlayPill";
@@ -82,6 +83,7 @@ pub struct OverlayWindow {
     hint_format: IDWriteTextFormat,
     model: OverlayModel,
     wave: OverlayWaveState,
+    ui_lang: UiLanguage,
     next_topmost_refresh: Option<Instant>,
 }
 
@@ -143,7 +145,7 @@ impl OverlayWindow {
                 .map_err(|e| format!("DWriteCreateFactory failed: {e}"))?;
 
             let font_name = wide_null("Segoe UI");
-            let locale = wide_null("ru-RU");
+            let locale = wide_null("");
 
             let text_format = dwrite
                 .CreateTextFormat(
@@ -181,9 +183,14 @@ impl OverlayWindow {
                 hint_format,
                 model: OverlayModel::default(),
                 wave: OverlayWaveState::default(),
+                ui_lang: UiLanguage::Auto,
                 next_topmost_refresh: None,
             })
         }
+    }
+
+    pub fn set_ui_language(&mut self, lang: UiLanguage) {
+        self.ui_lang = lang;
     }
 
     pub fn update(&mut self, model: OverlayModel) {
@@ -514,22 +521,23 @@ impl OverlayWindow {
                         bottom: dip_h - 8.0,
                     };
 
+                    let s = tr(self.ui_lang);
                     let display = match &self.model.phase {
                         OverlayPhase::Error(msg) | OverlayPhase::Notice(msg) => {
                             tail_chars(msg, 120)
                         }
-                        OverlayPhase::Starting => "Открываю микрофон...".to_string(),
+                        OverlayPhase::Starting => s.ov_opening_mic.to_string(),
                         OverlayPhase::Finalizing
                             if !self.model.show_live_text
                                 || self.model.live_text.trim().is_empty() =>
                         {
-                            "Распознавание...".to_string()
+                            s.ov_recognizing.to_string()
                         }
                         OverlayPhase::Listening if !self.model.show_live_text => {
-                            "Идёт диктовка...".to_string()
+                            s.ov_dictating.to_string()
                         }
                         _ if self.model.live_text.trim().is_empty() => {
-                            "Слушаю... (Esc — отмена)".to_string()
+                            s.ov_listening_hint.to_string()
                         }
                         _ => tail_chars(&self.model.live_text, 125),
                     };

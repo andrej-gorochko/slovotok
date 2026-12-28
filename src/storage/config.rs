@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::asr::catalog::EMBEDDED_PACK_ID;
 use crate::hotkey::binding::{HotkeyBinding, TriggerMode};
+use crate::i18n::{UiLanguage, tr};
 use crate::storage::paths;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,6 +21,14 @@ impl InsertMode {
         match self {
             InsertMode::PasteOnFinish => "Вставка по завершении",
             InsertMode::LiveTyping => "Печать на лету",
+        }
+    }
+
+    pub fn label(self, lang: UiLanguage) -> &'static str {
+        let s = tr(lang);
+        match self {
+            InsertMode::PasteOnFinish => s.insert_paste_full,
+            InsertMode::LiveTyping => s.insert_live_full,
         }
     }
 
@@ -69,6 +78,8 @@ pub struct UserConfig {
     pub insert_mode: InsertMode,
     pub active_pack_id: String,
     pub language_preference: LanguagePreference,
+    #[serde(default)]
+    pub ui_language: UiLanguage,
     pub auto_detect_all_packs: bool,
     pub enable_paragraphing: bool,
     pub show_live_text: bool,
@@ -93,6 +104,7 @@ impl Default for UserConfig {
             insert_mode: InsertMode::PasteOnFinish,
             active_pack_id: EMBEDDED_PACK_ID.to_string(),
             language_preference: LanguagePreference::Auto,
+            ui_language: UiLanguage::Auto,
             auto_detect_all_packs: true,
             enable_paragraphing: true,
             show_live_text: true,
@@ -232,6 +244,25 @@ mod tests {
 
         let json_auto = r#"{"version":1,"language_mode":"AutoAll"}"#;
         let cfg: UserConfig = serde_json::from_str(json_auto).unwrap();
-        assert_eq!(cfg.sanitized().language_preference, LanguagePreference::Auto);
+        let cfg = cfg.sanitized();
+        assert_eq!(cfg.language_preference, LanguagePreference::Auto);
+        assert_eq!(cfg.ui_language, UiLanguage::Auto);
+    }
+
+    #[test]
+    fn ui_language_roundtrip_and_backward_compat() {
+        let path = temp_path("config_ui_lang.json");
+        let cfg = UserConfig {
+            ui_language: UiLanguage::Zh,
+            ..Default::default()
+        };
+        cfg.save_to(&path).expect("save config");
+        let loaded = UserConfig::load_from(&path);
+        assert_eq!(loaded.ui_language, UiLanguage::Zh);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+
+        let legacy_json = r#"{"version":2,"sound_cues":true}"#;
+        let parsed: UserConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.sanitized().ui_language, UiLanguage::Auto);
     }
 }

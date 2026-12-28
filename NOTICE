@@ -30,6 +30,18 @@ andrej-gorochko on 2026-12-28. Major modifications include:
   - Expanded history to 50 items and rebuilt Windows Settings UI with 4 tabs
   - Rebranded as Словоток (slovotok) and disabled upstream auto-overwrite updates
 
+Modified again by andrej-gorochko on 2026-12-28 (v1.1.0). Additional major
+modifications include:
+  - Added 7-language UI localization engine (src/i18n.rs) with OS locale
+    auto-detection and instant switching (Ru, En, Uk, De, Fr, Es, Zh) across
+    Windows, Linux, tray, overlay, settings, and import windows
+  - Added native Linux x86_64 port: GTK 4 UI (overlay, settings, import),
+    ksni StatusNotifierItem tray, x11rb X11 hotkey polling, Wayland/X11
+    clipboard & live-typing backends, Unix-socket IPC CLI (--toggle, --cancel,
+    --settings), XDG autostart, Linux curl/sha256sum transport, audio chimes,
+    scripts/fetch-models.sh, and CI/Release packaging (slovotok-linux-x86_64.tar.gz)
+  - Added 7-language repository documentation (README.md and docs/README.*.md)
+
 See CHANGELOG.md for the full list of changes and dates.
 
 ================================================================================
@@ -78,6 +90,13 @@ Third-Party Components, Models & License Notices
    embed-resource, and remaining Cargo dependencies
    Licensed under Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, Unicode-3.0,
    Zlib, 0BSD, and/or Unlicense (all compatible with GPL-3.0-or-later).
+
+7. Linux desktop and system libraries (v1.1.0)
+   - gtk4 / gtk4-rs (https://github.com/gtk-rs/gtk4-rs): MIT License;
+     dynamically links against system GTK 4 (https://www.gtk.org/), licensed
+     under the GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later)
+   - ksni (https://github.com/iovxw/ksni): Unlicense
+   - x11rb (https://github.com/psychon/x11rb): MIT OR Apache-2.0
 
 Full dependency inventory and verbatim third-party license texts
 are included in THIRD_PARTY_LICENSES.md.

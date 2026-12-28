@@ -46,10 +46,9 @@ use super::canvas::{
 };
 use crate::asr::catalog::{lang_badge, lang_label_with_code};
 use crate::asr::worker::FileTranscriptionResult;
+use crate::i18n::{UiLanguage, fmt_imp_done, tr};
 use crate::storage::config::LanguagePreference;
 use crate::ui::theme::{ImportLayoutMetrics, ThemePalette};
-
-const TITLE: PCWSTR = w!("Словоток — Распознавание файла");
 
 pub enum ImportAction {
     Choose,
@@ -155,6 +154,7 @@ struct ImportState {
     edit_brush: HBRUSH,
     actions: Sender<ImportAction>,
 
+    ui_lang: UiLanguage,
     language: LanguagePreference,
     installed_langs: Vec<(String, String)>,
     detected_lang: Option<String>,
@@ -275,6 +275,7 @@ impl ImportWindow {
                 edit_font: HFONT::default(),
                 edit_brush: HBRUSH::default(),
                 actions,
+                ui_lang: UiLanguage::Auto,
                 language: LanguagePreference::Auto,
                 installed_langs: vec![
                     ("en-ru-uk".into(), "en".into()),
@@ -282,7 +283,7 @@ impl ImportWindow {
                     ("en-ru-uk".into(), "uk".into()),
                 ],
                 detected_lang: None,
-                status_text: "Ожидает аудиофайл".to_string(),
+                status_text: tr(UiLanguage::Auto).imp_waiting.to_string(),
                 progress_pct: 0,
                 text: String::new(),
                 srt: String::new(),
@@ -293,13 +294,14 @@ impl ImportWindow {
                 tracking_mouse: false,
             }));
 
+            let title = wide(tr(UiLanguage::Auto).import_title);
             let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
             let ex_style = WS_EX_CONTROLPARENT;
             let raw_ptr = Rc::into_raw(state.clone());
             let hwnd = CreateWindowExW(
                 ex_style,
                 class,
-                TITLE,
+                PCWSTR(title.as_ptr()),
                 style,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
@@ -321,6 +323,22 @@ impl ImportWindow {
 
     pub fn hwnd(&self) -> HWND {
         self.hwnd
+    }
+
+    pub fn set_ui_language(&self, lang: UiLanguage) {
+        let title_w = wide(tr(lang).import_title);
+        {
+            let mut st = self.state.borrow_mut();
+            let old_waiting = tr(st.ui_lang).imp_waiting;
+            st.ui_lang = lang;
+            if st.status_text == old_waiting {
+                st.status_text = tr(lang).imp_waiting.to_string();
+            }
+        }
+        unsafe {
+            let _ = SetWindowTextW(self.hwnd, PCWSTR(title_w.as_ptr()));
+        }
+        self.state.borrow().invalidate();
     }
 
     pub fn set_installed_languages(&self, langs: Vec<(String, String)>) {
@@ -368,26 +386,25 @@ impl ImportWindow {
     pub fn finish(&mut self, result: Result<Option<FileTranscriptionResult>, String>) {
         let text_to_set = {
             let mut st = self.state.borrow_mut();
+            let ui_lang = st.ui_lang;
+            let s = tr(ui_lang);
             match result {
                 Ok(Some(res)) if !res.text.trim().is_empty() => {
                     st.text = res.text;
                     st.srt = res.srt;
                     st.detected_lang = Some(res.language.clone());
                     st.progress_pct = 100;
-                    st.status_text = format!(
-                        "Готово [{}]. Можно скопировать или сохранить TXT/SRT.",
-                        lang_badge(&res.language)
-                    );
+                    st.status_text = fmt_imp_done(ui_lang, &lang_badge(&res.language));
                     Some(st.text.replace('\n', "\r\n"))
                 }
                 Ok(Some(_)) => {
                     st.progress_pct = 100;
-                    st.status_text = "Речь в файле не найдена.".to_string();
+                    st.status_text = s.imp_no_speech.to_string();
                     None
                 }
                 Ok(None) => {
                     st.progress_pct = 0;
-                    st.status_text = "Распознавание отменено.".to_string();
+                    st.status_text = s.imp_cancelled.to_string();
                     None
                 }
                 Err(error) => {
@@ -481,20 +498,26 @@ fn create_edit_font(dpi: u32) -> HFONT {
 }
 
 fn show_lang_popup(state: &Rc<RefCell<ImportState>>) {
-    let (hwnd, current_lang, langs) = {
+    let (hwnd, ui_lang, current_lang, langs) = {
         let Ok(st) = state.try_borrow() else {
             return;
         };
         if st.busy {
             return;
         }
-        (st.hwnd, st.language.clone(), st.installed_langs.clone())
+        (
+            st.hwnd,
+            st.ui_lang,
+            st.language.clone(),
+            st.installed_langs.clone(),
+        )
     };
     let chosen = unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
-        let auto_w = wide("Авто (tinylid)");
+        let auto_label = format!("{} (tinylid)", tr(ui_lang).lang_auto_word);
+        let auto_w = wide(&auto_label);
         let _ = AppendMenuW(
             menu,
             MF_STRING
@@ -563,6 +586,7 @@ fn paint_import(st: &mut ImportState) {
     let p = st.palette;
     let l = st.layout;
     let res = &st.res;
+    let s = tr(st.ui_lang);
 
     unsafe {
         rt.BeginDraw();
@@ -582,7 +606,7 @@ fn paint_import(st: &mut ImportState) {
         );
         draw_text(
             rt,
-            "Перетащите аудиофайл сюда или выберите на диске",
+            s.imp_drop_hint,
             &res.fmt_body_medium,
             RectF::xywh(l.drop_zone.left + 48.0, l.drop_zone.top + 10.0, 324.0, 20.0),
             p.text_primary,
@@ -598,7 +622,7 @@ fn paint_import(st: &mut ImportState) {
             rt,
             res,
             l.btn_choose,
-            "Выбрать файл…",
+            s.imp_choose_file,
             ButtonStyle::Primary,
             st.hovered == Some(ImportControlId::ChooseBtn),
             st.focused == Some(ImportControlId::ChooseBtn),
@@ -609,7 +633,7 @@ fn paint_import(st: &mut ImportState) {
 
         draw_text(
             rt,
-            "Язык",
+            s.imp_lang,
             &res.fmt_body,
             RectF::xywh(
                 l.card_top.left + 12.0,
@@ -620,7 +644,7 @@ fn paint_import(st: &mut ImportState) {
             p.text_secondary,
         );
         let lang_label = match &st.language {
-            LanguagePreference::Auto => "Авто (tinylid)".to_string(),
+            LanguagePreference::Auto => format!("{} (tinylid)", s.lang_auto_word),
             LanguagePreference::Fixed(code) => lang_label_with_code(code),
         };
         draw_selector(
@@ -636,7 +660,7 @@ fn paint_import(st: &mut ImportState) {
             rt,
             res,
             l.btn_cancel,
-            "Отменить",
+            s.imp_cancel,
             ButtonStyle::Secondary,
             st.hovered == Some(ImportControlId::CancelBtn),
             st.focused == Some(ImportControlId::CancelBtn),
@@ -656,8 +680,8 @@ fn paint_import(st: &mut ImportState) {
 
         draw_card(rt, l.card_result, ImportLayoutMetrics::CARD_RADIUS, &p);
         let header = match &st.detected_lang {
-            Some(code) => format!("РАСПОЗНАННЫЙ ТЕКСТ · {}", lang_badge(code)),
-            None => "РАСПОЗНАННЫЙ ТЕКСТ".to_string(),
+            Some(code) => format!("{} · {}", s.imp_result_header, lang_badge(code)),
+            None => s.imp_result_header.to_string(),
         };
         draw_text(
             rt,
@@ -687,7 +711,7 @@ fn paint_import(st: &mut ImportState) {
             rt,
             res,
             l.btn_copy,
-            "Копировать",
+            s.imp_copy,
             ButtonStyle::Secondary,
             st.hovered == Some(ImportControlId::CopyBtn),
             st.focused == Some(ImportControlId::CopyBtn),
@@ -699,7 +723,7 @@ fn paint_import(st: &mut ImportState) {
             rt,
             res,
             l.btn_save_srt,
-            "Сохранить SRT",
+            s.imp_save_srt,
             ButtonStyle::Secondary,
             st.hovered == Some(ImportControlId::SaveSrtBtn),
             st.focused == Some(ImportControlId::SaveSrtBtn),
@@ -711,7 +735,7 @@ fn paint_import(st: &mut ImportState) {
             rt,
             res,
             l.btn_save_txt,
-            "Сохранить TXT",
+            s.imp_save_txt,
             ButtonStyle::Primary,
             st.hovered == Some(ImportControlId::SaveTxtBtn),
             st.focused == Some(ImportControlId::SaveTxtBtn),

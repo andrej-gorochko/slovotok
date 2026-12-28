@@ -37,9 +37,60 @@ jobs:
           name: slovotok-windows-x64
           path: release-win/slovotok.exe
 
+  build-linux:
+    name: Build Linux x86_64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libasound2-dev \
+            libgtk-4-dev \
+            libglib2.0-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Fetch TinyASR v10 base models
+        run: bash scripts/fetch-models.sh
+      - name: Check
+        run: cargo check --all-targets --locked
+      - name: Clippy
+        run: cargo clippy --no-deps --all-targets --locked -- -D warnings
+      - name: Test (release)
+        run: cargo test --release --locked
+      - name: Build release binary
+        run: cargo build --release --locked
+      - name: Package slovotok-linux-x86_64.tar.gz
+        run: |
+          mkdir -p release-linux/slovotok-linux-x86_64
+          cp target/release/slovotok release-linux/slovotok-linux-x86_64/slovotok
+          chmod +x release-linux/slovotok-linux-x86_64/slovotok
+          cp LICENSE NOTICE THIRD_PARTY_LICENSES.md release-linux/slovotok-linux-x86_64/
+          cat > release-linux/slovotok-linux-x86_64/slovotok.desktop <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Slovotok
+          Name[ru]=Словоток
+          Comment=Offline voice dictation and audio transcription
+          Comment[ru]=Офлайн голосовой ввод и расшифровка аудио
+          Exec=slovotok
+          Terminal=false
+          Categories=AudioVideo;Audio;Utility;
+          EOF
+          tar -C release-linux -czf release-linux/slovotok-linux-x86_64.tar.gz slovotok-linux-x86_64
+          ls -lh release-linux/slovotok-linux-x86_64.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: slovotok-linux-x86_64
+          path: release-linux/slovotok-linux-x86_64.tar.gz
+
   publish-release:
     name: Publish GitHub Release
-    needs: [build-windows]
+    needs: [build-windows, build-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -50,27 +101,34 @@ jobs:
         with:
           name: slovotok-windows-x64
           path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: slovotok-linux-x86_64
+          path: release-assets
       - name: Prepare checksums and license notices
         run: |
           cp LICENSE NOTICE THIRD_PARTY_LICENSES.md release-assets/
           cd release-assets
-          sha256sum slovotok.exe > SHA256SUMS.txt
+          sha256sum slovotok.exe slovotok-linux-x86_64.tar.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: "Словоток ${{ github.ref_name }} (Windows x64)"
+          name: "Slovotok / Словоток ${{ github.ref_name }} (Windows & Linux)"
           generate_release_notes: true
           body: |
-            ## Словоток (`slovotok`) ${{ github.ref_name }} — Windows x64
+            ## Slovotok / Словоток (`slovotok`) ${{ github.ref_name }} — Windows x64 & Linux x86_64
 
-            Локальное офлайн-приложение голосового ввода и расшифровки аудио на чистом **Rust** (`tinyasr v10`, 75 языков, `tinylid`, `tinypar`, живая печать, пользовательский словарь и экспорт `.txt`/`.srt`).
+            Offline voice dictation and audio transcription written in pure **Rust** (`tinyasr v10`, 75 languages, `tinylid`, `tinypar`, live typing, custom dictionary, `.txt`/`.srt` export, and 7 UI languages: Ru, En, Uk, De, Fr, Es, Zh).
 
-            ### Скачать
-            - **Windows 10/11 x64:** [`slovotok.exe`](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/slovotok.exe) — единый портативный файл (static CRT) со встроенными моделями `en-ru-uk`, `Silero VAD`, `tinylid` и `tinypar`.
+            Локальное офлайн-приложение голосового ввода и расшифровки аудио на чистом **Rust** (`tinyasr v10`, 75 языков, `tinylid`, `tinypar`, живая печать, пользовательский словарь, экспорт `.txt`/`.srt` и 7 языков интерфейса: Ru, En, Uk, De, Fr, Es, Zh).
 
-            ### Проверка и лицензии
-            - Контрольная сумма: `SHA256SUMS.txt`
-            - Лицензия (`GPL-3.0-or-later`), уведомления о модификациях и сторонних компонентах: `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES.md`
-            - Список изменений: [`CHANGELOG.md`](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md)
+            ### Download / Скачать
+            - **Windows 10/11 x64:** [`slovotok.exe`](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/slovotok.exe) — single portable executable (static CRT) with embedded `en-ru-uk`, `Silero VAD`, `tinylid`, and `tinypar` models.
+            - **Linux x86_64 (glibc / GTK4):** [`slovotok-linux-x86_64.tar.gz`](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/slovotok-linux-x86_64.tar.gz) — release archive containing `slovotok`, `slovotok.desktop`, `LICENSE`, `NOTICE`, and `THIRD_PARTY_LICENSES.md`.
+
+            ### Checksums & Licenses / Проверка и лицензии
+            - Checksums / Контрольные суммы: `SHA256SUMS.txt`
+            - License (`GPL-3.0-or-later`), modification & third-party notices: `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES.md`
+            - Changelog / Список изменений: [`CHANGELOG.md`](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md)
           files: release-assets/*

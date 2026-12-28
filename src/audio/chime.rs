@@ -76,7 +76,39 @@ fn play_wav_bytes(bytes: &'static [u8]) {
     });
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(target_os = "linux")]
+fn play_wav_bytes(bytes: &'static [u8]) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let _ = std::thread::Builder::new()
+        .name("audio-chime".into())
+        .spawn(move || {
+            let candidates: &[(&str, &[&str])] = &[
+                ("pw-play", &["-"]),
+                ("paplay", &[]),
+                ("aplay", &["-q", "-"]),
+            ];
+            for &(program, args) in candidates {
+                let Ok(mut child) = Command::new(program)
+                    .args(args)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                else {
+                    continue;
+                };
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(bytes);
+                }
+                let _ = child.wait();
+                return;
+            }
+        });
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 fn play_wav_bytes(_bytes: &'static [u8]) {}
 
 pub fn play_start(enabled: bool) {

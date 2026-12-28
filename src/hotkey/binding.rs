@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::{UiLanguage, tr};
+
 pub const VK_BACK: u32 = 0x08;
 pub const VK_TAB: u32 = 0x09;
 pub const VK_RETURN: u32 = 0x0D;
@@ -124,6 +126,15 @@ impl TriggerMode {
         }
     }
 
+    pub fn label(self, lang: UiLanguage) -> &'static str {
+        let s = tr(lang);
+        match self {
+            Self::Hybrid => s.mode_hybrid_full,
+            Self::PushToTalk => s.mode_ptt_full,
+            Self::Toggle => s.mode_toggle_full,
+        }
+    }
+
     pub fn all() -> [TriggerMode; 3] {
         [Self::Hybrid, Self::PushToTalk, Self::Toggle]
     }
@@ -174,6 +185,10 @@ impl HotkeyBinding {
     }
 
     pub fn display_label(&self) -> String {
+        self.display_label_for(UiLanguage::Ru)
+    }
+
+    pub fn display_label_for(&self, lang: UiLanguage) -> String {
         if *self == Self::default() {
             #[cfg(target_os = "macos")]
             return "Option + Command (⌥ + ⌘)".into();
@@ -189,7 +204,7 @@ impl HotkeyBinding {
             parts.push(vk_label(vk));
         }
         if parts.is_empty() {
-            "Не задано".to_string()
+            tr(lang).hotkey_unset.to_string()
         } else {
             parts.join(" + ")
         }

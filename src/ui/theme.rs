@@ -1,4 +1,5 @@
 use crate::hotkey::binding::{HotkeyBinding, TriggerMode, vk_label};
+use crate::i18n::{UiLanguage, tr};
 
 /// Активная тема оформления, определяемая по системным настройкам ОС.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,6 +228,11 @@ pub fn smooth_level(current: f32, target: f32) -> f32 {
 
 /// Разбивает горячее сочетание на отдельные метки для кейкапов.
 pub fn hotkey_keycaps(binding: &HotkeyBinding) -> Vec<String> {
+    hotkey_keycaps_for(binding, UiLanguage::Ru)
+}
+
+/// Разбивает горячее сочетание на отдельные метки для кейкапов с учётом языка интерфейса.
+pub fn hotkey_keycaps_for(binding: &HotkeyBinding, lang: UiLanguage) -> Vec<String> {
     if *binding == HotkeyBinding::default() {
         #[cfg(target_os = "macos")]
         return vec!["⌥ Option".into(), "⌘ Command".into()];
@@ -243,7 +249,7 @@ pub fn hotkey_keycaps(binding: &HotkeyBinding) -> Vec<String> {
         parts.push(vk_label(vk));
     }
     if parts.is_empty() {
-        parts.push("Не задано".into());
+        parts.push(tr(lang).hotkey_unset.to_string());
     }
     parts
 }
@@ -254,6 +260,16 @@ pub fn trigger_mode_segment_label(mode: TriggerMode) -> &'static str {
         TriggerMode::Hybrid => "Гибрид",
         TriggerMode::PushToTalk => "Удержание",
         TriggerMode::Toggle => "Переключение",
+    }
+}
+
+/// Локализованные короткие подписи режима активации для сегментного переключателя.
+pub fn trigger_mode_segment_label_for(mode: TriggerMode, lang: UiLanguage) -> &'static str {
+    let s = tr(lang);
+    match mode {
+        TriggerMode::Hybrid => s.mode_hybrid,
+        TriggerMode::PushToTalk => s.mode_ptt,
+        TriggerMode::Toggle => s.mode_toggle,
     }
 }
 

@@ -142,7 +142,90 @@ pub fn sync_autostart(enabled: bool) -> io::Result<()> {
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(any(target_os = "linux", test))]
+fn escape_desktop_exec_arg(input: &str) -> String {
+    // Field codes in Desktop Entry Exec values must double '%'.
+    let cleaned = input.replace(['\r', '\n'], "").replace('%', "%%");
+    let needs_quote = cleaned.is_empty()
+        || cleaned.chars().any(|ch| {
+            matches!(
+                ch,
+                ' ' | '\t'
+                    | '"'
+                    | '\''
+                    | '\\'
+                    | '>'
+                    | '<'
+                    | '~'
+                    | '|'
+                    | '&'
+                    | ';'
+                    | '$'
+                    | '*'
+                    | '?'
+                    | '#'
+                    | '('
+                    | ')'
+                    | '`'
+            )
+        });
+    if !needs_quote {
+        return cleaned;
+    }
+    let mut out = String::with_capacity(cleaned.len() + 2);
+    out.push('"');
+    for ch in cleaned.chars() {
+        if matches!(ch, '"' | '`' | '$' | '\\') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub fn build_linux_desktop_entry(exe_path: &std::path::Path) -> String {
+    let exec = escape_desktop_exec_arg(&exe_path.to_string_lossy());
+    format!(
+        "[Desktop Entry]\n\
+Type=Application\n\
+Version=1.0\n\
+Name=Slovotok\n\
+Comment=Offline voice typing and audio transcription\n\
+Exec={exec}\n\
+Terminal=false\n\
+Categories=AudioVideo;Utility;\n\
+X-GNOME-Autostart-enabled=true\n"
+    )
+}
+
+/// Синхронизирует `$XDG_CONFIG_HOME/autostart/slovotok.desktop` для автозапуска при входе в Linux.
+#[cfg(target_os = "linux")]
+pub fn sync_autostart(enabled: bool) -> io::Result<()> {
+    use std::fs;
+    use std::path::PathBuf;
+
+    let config_dir = env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME is not set"))?;
+    let desktop_path = config_dir.join("autostart").join("slovotok.desktop");
+
+    if enabled {
+        let exe = env::current_exe()?;
+        let content = build_linux_desktop_entry(&exe);
+        crate::storage::paths::atomic_write(&desktop_path, content.as_bytes())
+    } else {
+        match fs::remove_file(&desktop_path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 pub fn sync_autostart(_enabled: bool) -> io::Result<()> {
     Ok(())
 }
@@ -159,5 +242,16 @@ mod tests {
         assert!(plist.contains("<string>com.tinyasr.dictor</string>"));
         assert!(plist.contains("<string>/Applications/Dictor &amp; Co.app/Contents/MacOS/dictor</string>"));
         assert!(plist.contains("<key>RunAtLoad</key>\n\t<true/>"));
+    }
+
+    #[test]
+    fn builds_valid_linux_desktop_entry() {
+        let simple = build_linux_desktop_entry(Path::new("/usr/bin/slovotok"));
+        assert!(simple.contains("[Desktop Entry]\n"));
+        assert!(simple.contains("Exec=/usr/bin/slovotok\n"));
+        assert!(simple.contains("X-GNOME-Autostart-enabled=true\n"));
+
+        let quoted = build_linux_desktop_entry(Path::new("/opt/My \"App\"/slovotok$100%"));
+        assert!(quoted.contains("Exec=\"/opt/My \\\"App\\\"/slovotok\\$100%%\"\n"));
     }
 }

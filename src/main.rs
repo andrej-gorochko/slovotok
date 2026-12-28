@@ -59,6 +59,45 @@ fn main() {
     }
 
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().skip(1).any(|a| a == "--help" || a == "-h") {
+        println!(
+            "Slovotok {} — offline voice typing and audio transcription\n\n\
+             Usage: slovotok [OPTIONS]\n\n\
+             Options:\n\
+               --toggle       Toggle dictation on the running instance (Unix)\n\
+               --cancel       Cancel active dictation on the running instance (Unix)\n\
+               --settings     Open settings on the running instance (Unix)\n\
+               -V, --version  Print version information\n\
+               -h, --help     Print this help message",
+            env!("CARGO_PKG_VERSION")
+        );
+        return;
+    }
+    if args.iter().skip(1).any(|a| a == "--version" || a == "-V") {
+        println!("slovotok {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+
+    #[cfg(unix)]
+    if let Some(ipc_cmd) = args.get(1).and_then(|flag| match flag.as_str() {
+        "--toggle" => Some("TOGGLE_DICTATION"),
+        "--cancel" => Some("CANCEL_DICTATION"),
+        "--settings" => Some("SHOW_SETTINGS"),
+        _ => None,
+    }) {
+        match slovotok::app::single_instance::send_ipc_command(ipc_cmd) {
+            Ok(true) => return,
+            Ok(false) => {
+                eprintln!("Slovotok is not running.");
+                std::process::exit(1);
+            }
+            Err(err) => {
+                eprintln!("Failed to send IPC command {ipc_cmd}: {err}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     match parse_cli_mode(&args) {
         Ok(UpdateCliMode::ApplyUpdate(apply_args)) => {
             std::process::exit(run_apply_update_mode(&apply_args));

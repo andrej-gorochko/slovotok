@@ -547,7 +547,7 @@ mod imp {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 mod imp {
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -563,7 +563,7 @@ mod imp {
 
     pub fn resolve_latest_tag(url: &str) -> Result<(String, SemVer), String> {
         let _ = split_https_url(url)?;
-        let out = Command::new("/usr/bin/curl")
+        let out = Command::new("curl")
             .args([
                 "-fsSLI",
                 "--max-time",
@@ -592,7 +592,7 @@ mod imp {
         if cancel.load(Ordering::Acquire) {
             return Err("Загрузка отменена пользователем".into());
         }
-        let out = Command::new("/usr/bin/curl")
+        let out = Command::new("curl")
             .args(["-fsSL", "--max-time", "20", "-A", UA, url])
             .output()
             .map_err(|e| format!("Ошибка запуска curl: {e}"))?;
@@ -608,7 +608,7 @@ mod imp {
     }
 
     fn probe_content_length(url: &str) -> Option<u64> {
-        let out = Command::new("/usr/bin/curl")
+        let out = Command::new("curl")
             .args(["-fsSLI", "--max-time", "10", "-A", UA, url])
             .output()
             .ok()?;
@@ -642,7 +642,7 @@ mod imp {
                 .map_err(|e| format!("Не удалось создать папку загрузки: {e}"))?;
         }
         let total = probe_content_length(url);
-        let mut child = Command::new("/usr/bin/curl")
+        let mut child = Command::new("curl")
             .args([
                 "-fsSL",
                 "--connect-timeout",
@@ -700,48 +700,79 @@ mod imp {
     }
 
     pub fn compute_file_sha256(path: &Path) -> Result<String, String> {
-        let out = Command::new("/usr/bin/shasum")
-            .args(["-a", "256"])
-            .arg(path)
-            .output()
-            .map_err(|e| format!("Не удалось запустить shasum: {e}"))?;
+        #[cfg(target_os = "macos")]
+        let (tool, out) = (
+            "shasum",
+            Command::new("/usr/bin/shasum")
+                .args(["-a", "256"])
+                .arg(path)
+                .output()
+                .map_err(|e| format!("Не удалось запустить shasum: {e}"))?,
+        );
+        #[cfg(not(target_os = "macos"))]
+        let (tool, out) = (
+            "sha256sum",
+            Command::new("sha256sum")
+                .arg(path)
+                .output()
+                .map_err(|e| format!("Не удалось запустить sha256sum: {e}"))?,
+        );
         if !out.status.success() {
-            return Err("shasum вернул ошибку при проверке файла".into());
+            return Err(format!("{tool} вернул ошибку при проверке файла"));
         }
         let stdout = String::from_utf8_lossy(&out.stdout);
         let hex = stdout.split_whitespace().next().unwrap_or_default();
         if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             Ok(hex.to_ascii_lowercase())
         } else {
-            Err("Некорректный формат вывода shasum".into())
+            Err(format!("Некорректный формат вывода {tool}"))
         }
     }
 
     pub fn open_url_in_browser(url: &str) -> Result<(), String> {
-        Command::new("open")
-            .arg(url)
+        #[cfg(target_os = "macos")]
+        let mut cmd = Command::new("open");
+        #[cfg(not(target_os = "macos"))]
+        let mut cmd = Command::new("xdg-open");
+        cmd.arg(url)
             .spawn()
             .map(|_| ())
             .map_err(|e| format!("Не удалось открыть ссылку: {e}"))
     }
 
     pub fn reveal_file_in_file_manager(path: &Path) -> Result<(), String> {
-        Command::new("open")
-            .arg("-R")
-            .arg(path)
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| format!("Не удалось открыть Finder: {e}"))
+        #[cfg(target_os = "macos")]
+        {
+            Command::new("open")
+                .arg("-R")
+                .arg(path)
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| format!("Не удалось открыть Finder: {e}"))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let dir = path.parent().unwrap_or(path);
+            Command::new("xdg-open")
+                .arg(dir)
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| format!("Не удалось открыть файловый менеджер: {e}"))
+        }
     }
 
     pub fn downloads_dir() -> Result<PathBuf, String> {
+        #[cfg(not(target_os = "macos"))]
+        if let Some(dir) = std::env::var_os("XDG_DOWNLOAD_DIR").filter(|v| !v.is_empty()) {
+            return Ok(PathBuf::from(dir));
+        }
         std::env::var_os("HOME")
             .map(|h| PathBuf::from(h).join("Downloads"))
             .ok_or_else(|| "Не удалось определить папку ~/Downloads".into())
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(not(any(target_os = "windows", unix)))]
 mod imp {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicBool;
@@ -749,10 +780,10 @@ mod imp {
     use crate::update::SemVer;
 
     pub fn resolve_latest_tag(_url: &str) -> Result<(String, SemVer), String> {
-        Err("Обновление поддерживается только на Windows и macOS".into())
+        Err("Обновление поддерживается только на Windows, macOS и Linux".into())
     }
     pub fn download_text(_url: &str, _cancel: &AtomicBool) -> Result<String, String> {
-        Err("Обновление поддерживается только на Windows и macOS".into())
+        Err("Обновление поддерживается только на Windows, macOS и Linux".into())
     }
     pub fn download_file_with_progress<F>(
         _url: &str,
@@ -763,10 +794,10 @@ mod imp {
     where
         F: FnMut(u64, Option<u64>),
     {
-        Err("Обновление поддерживается только на Windows и macOS".into())
+        Err("Обновление поддерживается только на Windows, macOS и Linux".into())
     }
     pub fn compute_file_sha256(_path: &Path) -> Result<String, String> {
-        Err("Обновление поддерживается только на Windows и macOS".into())
+        Err("Обновление поддерживается только на Windows, macOS и Linux".into())
     }
     pub fn open_url_in_browser(_url: &str) -> Result<(), String> {
         Err("Платформа не поддерживается".into())
@@ -802,6 +833,28 @@ mod tests {
         use std::io::Write;
         let dir = std::env::temp_dir().join(format!(
             "dictor_sha_test_{}",
+            crate::storage::paths::unix_time_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file_path = dir.join("abc.txt");
+        {
+            let mut f = std::fs::File::create(&file_path).unwrap();
+            f.write_all(b"abc").unwrap();
+        }
+        let hex = compute_file_sha256(&file_path).expect("sha256");
+        assert_eq!(
+            hex,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_sha256sum_matches_nist_vectors() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!(
+            "slovotok_sha_test_{}",
             crate::storage::paths::unix_time_ms()
         ));
         std::fs::create_dir_all(&dir).unwrap();

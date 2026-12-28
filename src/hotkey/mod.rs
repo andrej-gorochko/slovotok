@@ -1,10 +1,14 @@
 pub mod binding;
+#[cfg(any(target_os = "linux", test))]
+pub mod linux_hook;
 #[cfg(target_os = "macos")]
 pub mod macos_tap;
 pub mod state;
 #[cfg(target_os = "windows")]
 pub mod win32_hook;
 
+#[cfg(target_os = "linux")]
+pub use linux_hook::LinuxKeyboardHook as PlatformKeyboardHook;
 #[cfg(target_os = "macos")]
 pub use macos_tap::MacosEventTap as PlatformKeyboardHook;
 #[cfg(target_os = "windows")]

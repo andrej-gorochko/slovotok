@@ -40,16 +40,23 @@ use super::canvas::{
     draw_segmented, draw_selector, draw_switch, draw_text, draw_vu_meter, request_mouse_leave,
     scaled_window_size, segmented_rects, wide_null,
 };
-use crate::asr::catalog::{ModelPackSpec, all_packs, lang_badge, lang_label_with_code};
+use crate::asr::catalog::{
+    ModelPackSpec, all_packs, lang_badge, lang_label_with_code, pack_display_name,
+};
 use crate::audio::capture::{AudioInputDeviceInfo, list_input_devices};
 use crate::hotkey::binding::{HotkeyBinding, ModifierKey, TriggerMode, VK_ESCAPE, is_modifier_vk};
 use crate::hotkey::win32_hook::Win32KeyboardHook;
+use crate::i18n::{
+    UiLanguage, fmt_dict_saved, fmt_history_count, fmt_pack_downloading, fmt_packs_shown, tr,
+};
 use crate::storage::config::{InsertMode, LanguagePreference, UserConfig};
 use crate::storage::dictionary::{
     DictionaryConfig, parse_hotwords_lines, parse_replacements_lines,
 };
 use crate::storage::history::HistoryItem;
-use crate::ui::theme::{ThemePalette, hotkey_keycaps, smooth_level, trigger_mode_segment_label};
+use crate::ui::theme::{
+    ThemePalette, hotkey_keycaps_for, smooth_level, trigger_mode_segment_label_for,
+};
 use crate::update::UpdateStatus;
 
 const SETTINGS_CLASS: &str = "SlovotokSettingsWnd";
@@ -119,6 +126,7 @@ pub enum SettingsAction {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ControlId {
+    UiLangDropdown,
     Tab(usize),
     // Tab 0
     HotkeyBtn,
@@ -191,6 +199,10 @@ struct SettingsState {
     hovered: Option<ControlId>,
     pressed: Option<ControlId>,
     tracking_mouse: bool,
+}
+
+fn ui_lang_pill_rect() -> RectF {
+    RectF::xywh(WIN_W - PAD_X - 150.0, 14.0, 150.0, 28.0)
 }
 
 fn tab_bar_rect() -> RectF {
@@ -300,6 +312,7 @@ fn filtered_packs(filter: &str) -> Vec<&'static ModelPackSpec> {
         .filter(|p| {
             p.id.to_lowercase().contains(&q)
                 || p.name_ru.to_lowercase().contains(&q)
+                || p.name_en.to_lowercase().contains(&q)
                 || p.langs.iter().any(|l| l.to_lowercase().contains(&q))
         })
         .collect()
@@ -443,6 +456,32 @@ fn refresh_theme(state: &Rc<RefCell<SettingsState>>) {
     }
 }
 
+fn sync_localized_chrome(state: &Rc<RefCell<SettingsState>>) {
+    let (hwnd, edit_filter, ui_lang) = {
+        let Ok(st) = state.try_borrow() else {
+            return;
+        };
+        (st.hwnd, st.edit_filter, st.config.ui_language)
+    };
+    let s = tr(ui_lang);
+    let title_w = wide_null(s.settings_title);
+    let ph_w = wide_null(s.search_langs_placeholder);
+    const EM_SETCUEBANNER: u32 = 0x1501;
+    unsafe {
+        if !hwnd.0.is_null() {
+            let _ = SetWindowTextW(hwnd, PCWSTR(title_w.as_ptr()));
+        }
+        if !edit_filter.0.is_null() {
+            let _ = SendMessageW(
+                edit_filter,
+                EM_SETCUEBANNER,
+                Some(WPARAM(1)),
+                Some(LPARAM(ph_w.as_ptr() as isize)),
+            );
+        }
+    }
+}
+
 fn invalidate_hwnd(state: &Rc<RefCell<SettingsState>>) {
     if let Ok(st) = state.try_borrow() {
         st.invalidate();
@@ -486,7 +525,7 @@ impl SettingsState {
         {
             return dev.name.clone();
         }
-        "Системный микрофон по умолчанию".to_string()
+        tr(self.config.ui_language).mic_default.to_string()
     }
 }
 
@@ -521,6 +560,7 @@ impl SettingsWindow {
             };
             RegisterClassExW(&wc);
 
+            let title = wide_null(tr(config.ui_language).settings_title);
             let res = CanvasResources::new()?;
             let palette = ThemePalette::for_mode(detect_windows_theme());
             let state = Rc::new(RefCell::new(SettingsState {
@@ -560,7 +600,6 @@ impl SettingsWindow {
                 tracking_mouse: false,
             }));
 
-            let title = wide_null("Словоток — Настройки");
             let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
             let ex_style = WS_EX_CONTROLPARENT;
             let raw_ptr = Rc::into_raw(state.clone());
@@ -597,19 +636,39 @@ impl SettingsWindow {
     }
 
     pub fn sync_config(&self, config: &UserConfig) {
-        if let Ok(mut st) = self.state.try_borrow_mut() {
+        let lang_changed = if let Ok(mut st) = self.state.try_borrow_mut() {
+            let changed = st.config.ui_language != config.ui_language;
             st.config = config.clone();
-            st.invalidate();
+            changed
+        } else {
+            false
+        };
+        if lang_changed {
+            sync_localized_chrome(&self.state);
         }
+        invalidate_hwnd(&self.state);
+    }
+
+    pub fn set_ui_language(&self, lang: UiLanguage) {
+        if let Ok(mut st) = self.state.try_borrow_mut() {
+            st.config.ui_language = lang;
+        }
+        sync_localized_chrome(&self.state);
+        invalidate_hwnd(&self.state);
     }
 
     pub fn show_tab(&self, config: &UserConfig, tab: SettingsTab) {
         let devices = list_input_devices();
-        {
+        let lang_changed = {
             let mut st = self.state.borrow_mut();
+            let changed = st.config.ui_language != config.ui_language;
             st.config = config.clone();
             st.tab = tab;
             st.devices = devices;
+            changed
+        };
+        if lang_changed {
+            sync_localized_chrome(&self.state);
         }
         refresh_theme(&self.state);
         unsafe {
@@ -821,6 +880,9 @@ fn create_edit_font(dpi: u32) -> HFONT {
 }
 
 fn hit_test(st: &SettingsState, x: f32, y: f32) -> Option<ControlId> {
+    if ui_lang_pill_rect().contains(x, y) {
+        return Some(ControlId::UiLangDropdown);
+    }
     let (btn_import, btn_exit, btn_min) = footer_rects();
     if btn_import.contains(x, y) {
         return Some(ControlId::ImportBtn);
@@ -950,9 +1012,67 @@ fn hit_test(st: &SettingsState, x: f32, y: f32) -> Option<ControlId> {
     None
 }
 
+fn show_ui_lang_popup(state: &Rc<RefCell<SettingsState>>) {
+    let (hwnd, scale, current_lang) = {
+        let Ok(st) = state.try_borrow() else {
+            return;
+        };
+        (
+            st.hwnd,
+            st.dpi.max(96) as f32 / 96.0,
+            st.config.ui_language,
+        )
+    };
+    let pill = ui_lang_pill_rect();
+    let mut pt = POINT {
+        x: (pill.left * scale).round() as i32,
+        y: ((pill.bottom + 2.0) * scale).round() as i32,
+    };
+    let langs = UiLanguage::all();
+    let chosen = unsafe {
+        let _ = ClientToScreen(hwnd, &mut pt);
+        let Ok(menu) = CreatePopupMenu() else { return };
+        for (idx, lang) in langs.iter().enumerate() {
+            let checked = *lang == current_lang;
+            let lbl_w = wide_null(&lang.menu_label());
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED },
+                100 + idx,
+                PCWSTR(lbl_w.as_ptr()),
+            );
+        }
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD,
+            pt.x,
+            pt.y,
+            Some(0),
+            hwnd,
+            None,
+        );
+        let _ = DestroyMenu(menu);
+        cmd.0 as usize
+    };
+    if chosen >= 100
+        && chosen - 100 < langs.len()
+    {
+        let selected = langs[chosen - 100];
+        if let Ok(mut st) = state.try_borrow_mut() {
+            st.config.ui_language = selected;
+            let _ = st
+                .action_tx
+                .send(SettingsAction::ConfigUpdated(st.config.clone()));
+        }
+        sync_localized_chrome(state);
+        invalidate_hwnd(state);
+    }
+}
+
 fn show_mic_popup(state: &Rc<RefCell<SettingsState>>) {
     let devices = list_input_devices();
-    let (hwnd, scale, current_id) = {
+    let (hwnd, scale, current_id, ui_lang) = {
         let Ok(mut st) = state.try_borrow_mut() else {
             return;
         };
@@ -961,6 +1081,7 @@ fn show_mic_popup(state: &Rc<RefCell<SettingsState>>) {
             st.hwnd,
             st.dpi.max(96) as f32 / 96.0,
             st.config.input_device_id.clone(),
+            st.config.ui_language,
         )
     };
     let mic_sel = t0_rects().mic_sel;
@@ -971,7 +1092,7 @@ fn show_mic_popup(state: &Rc<RefCell<SettingsState>>) {
     let chosen = unsafe {
         let _ = ClientToScreen(hwnd, &mut pt);
         let Ok(menu) = CreatePopupMenu() else { return };
-        let def_w = wide_null("Системный микрофон по умолчанию");
+        let def_w = wide_null(tr(ui_lang).mic_default);
         let _ = AppendMenuW(
             menu,
             MF_STRING
@@ -1027,7 +1148,7 @@ fn show_mic_popup(state: &Rc<RefCell<SettingsState>>) {
 }
 
 fn show_lang_popup(state: &Rc<RefCell<SettingsState>>) {
-    let (hwnd, scale, current_pref, langs) = {
+    let (hwnd, scale, current_pref, langs, ui_lang) = {
         let Ok(st) = state.try_borrow() else {
             return;
         };
@@ -1036,6 +1157,7 @@ fn show_lang_popup(state: &Rc<RefCell<SettingsState>>) {
             st.dpi.max(96) as f32 / 96.0,
             st.config.language_preference.clone(),
             st.installed_langs.clone(),
+            st.config.ui_language,
         )
     };
     let lang_drop = t0_rects().lang_drop;
@@ -1046,7 +1168,8 @@ fn show_lang_popup(state: &Rc<RefCell<SettingsState>>) {
     let chosen = unsafe {
         let _ = ClientToScreen(hwnd, &mut pt);
         let Ok(menu) = CreatePopupMenu() else { return };
-        let auto_w = wide_null("Авто (tinylid)");
+        let auto_label = format!("{} (tinylid)", tr(ui_lang).lang_auto_word);
+        let auto_w = wide_null(&auto_label);
         let _ = AppendMenuW(
             menu,
             MF_STRING
@@ -1108,6 +1231,7 @@ fn show_lang_popup(state: &Rc<RefCell<SettingsState>>) {
 
 fn activate_control(state: &Rc<RefCell<SettingsState>>, id: ControlId) {
     match id {
+        ControlId::UiLangDropdown => show_ui_lang_popup(state),
         ControlId::Tab(idx) => {
             if let Ok(mut st) = state.try_borrow_mut() {
                 st.tab = SettingsTab::from_index(idx);
@@ -1143,10 +1267,10 @@ fn activate_control(state: &Rc<RefCell<SettingsState>>, id: ControlId) {
                 st.dictionary.hotwords = parse_hotwords_lines(&hot_text);
                 st.dictionary.replacements = parse_replacements_lines(&rep_text);
                 if matches!(id, ControlId::SaveDictBtn) {
-                    st.dict_status_msg = Some(format!(
-                        "Сохранено: {} подсказок, {} замен.",
+                    st.dict_status_msg = Some(fmt_dict_saved(
+                        st.config.ui_language,
                         st.dictionary.hotwords.len(),
-                        st.dictionary.replacements.len()
+                        st.dictionary.replacements.len(),
                     ));
                 }
                 let _ = st
@@ -1259,7 +1383,8 @@ fn activate_control(state: &Rc<RefCell<SettingsState>>, id: ControlId) {
                             let _ = st.action_tx.send(SettingsAction::SelectPack(pack_id));
                         } else {
                             st.pack_downloads.insert(pack_id.clone(), 0);
-                            st.pack_status_msg = Some(format!("Загрузка {}…", pack.id));
+                            st.pack_status_msg =
+                                Some(fmt_pack_downloading(st.config.ui_language, pack.id));
                             let _ = st.action_tx.send(SettingsAction::DownloadPack(pack_id));
                         }
                         st.invalidate();
@@ -1302,7 +1427,8 @@ fn activate_control(state: &Rc<RefCell<SettingsState>>, id: ControlId) {
                 ControlId::MinimizeBtn => {
                     let _ = st.action_tx.send(SettingsAction::MinimizedToTray);
                 }
-                ControlId::Tab(_)
+                ControlId::UiLangDropdown
+                | ControlId::Tab(_)
                 | ControlId::LangDropdown
                 | ControlId::MicSelector
                 | ControlId::SaveDictBtn
@@ -1325,6 +1451,7 @@ fn paint_settings(st: &mut SettingsState) {
     };
     let p = st.palette;
     let res = &st.res;
+    let s = tr(st.config.ui_language);
 
     unsafe {
         rt.BeginDraw();
@@ -1338,21 +1465,66 @@ fn paint_settings(st: &mut SettingsState) {
         draw_icon(rt, res, IconKind::Wave, badge.left + 17.0, badge.top + 17.0, 18.0, p.accent_fg);
         draw_text(
             rt,
-            "Словоток",
+            s.app_name,
             &res.fmt_title,
             RectF::xywh(PAD_X + 44.0, 10.0, 360.0, 20.0),
             p.text_primary,
         );
         draw_text(
             rt,
-            "Локальный голосовой ввод · TinyASR v10 · 75 языков · tinylid + tinypar",
+            s.settings_subtitle,
             &res.fmt_caption,
-            RectF::xywh(PAD_X + 44.0, 30.0, 480.0, 16.0),
+            RectF::xywh(PAD_X + 44.0, 30.0, 366.0, 16.0),
+            p.text_secondary,
+        );
+
+        // Компактный переключатель языка интерфейса в шапке
+        let pill = ui_lang_pill_rect();
+        let pill_hovered = st.hovered == Some(ControlId::UiLangDropdown);
+        let pill_bg = if pill_hovered {
+            p.subtle_hover_bg
+        } else {
+            p.subtle_bg
+        };
+        let pill_bd = if pill_hovered {
+            p.border_strong
+        } else {
+            p.border
+        };
+        if let (Some(fill), Some(stroke)) = (brush(rt, pill_bg), brush(rt, pill_bd)) {
+            let rr = pill.rounded(8.0);
+            rt.FillRoundedRectangle(&rr, &fill);
+            rt.DrawRoundedRectangle(&rr, &stroke, 1.0, None);
+        }
+        draw_text(
+            rt,
+            st.config.ui_language.short_label(),
+            &res.fmt_body_trimmed,
+            RectF {
+                left: pill.left + 12.0,
+                top: pill.top,
+                right: pill.right - 26.0,
+                bottom: pill.bottom,
+            },
+            p.text_primary,
+        );
+        draw_icon(
+            rt,
+            res,
+            IconKind::ChevronDown,
+            pill.right - 14.0,
+            (pill.top + pill.bottom) * 0.5,
+            10.0,
             p.text_secondary,
         );
 
         // Вкладки
-        let tabs = ["Диктовка", "Языки (75)", "Словарь", "История"];
+        let tabs = [
+            s.tab_dictation,
+            s.tab_languages,
+            s.tab_dictionary,
+            s.tab_history,
+        ];
         let hovered_tab = match st.hovered {
             Some(ControlId::Tab(i)) => Some(i),
             _ => None,
@@ -1372,7 +1544,7 @@ fn paint_settings(st: &mut SettingsState) {
             rt,
             res,
             btn_import,
-            "Распознать файл…",
+            s.btn_import_audio,
             ButtonStyle::Secondary,
             st.hovered == Some(ControlId::ImportBtn),
             false,
@@ -1384,7 +1556,7 @@ fn paint_settings(st: &mut SettingsState) {
             rt,
             res,
             btn_exit,
-            "Выйти",
+            s.btn_exit,
             ButtonStyle::GhostDanger,
             st.hovered == Some(ControlId::ExitBtn),
             false,
@@ -1396,7 +1568,7 @@ fn paint_settings(st: &mut SettingsState) {
             rt,
             res,
             btn_min,
-            "Свернуть в трей",
+            s.btn_hide_to_tray,
             ButtonStyle::Primary,
             st.hovered == Some(ControlId::MinimizeBtn),
             false,
@@ -1433,25 +1605,28 @@ fn paint_tab_dictation(
         switches,
     } = t0_rects();
     let ix = card_dict.left + 14.0;
+    let ui_lang = st.config.ui_language;
+    let s = tr(ui_lang);
 
     draw_card(rt, card_dict, CARD_R, p);
-    draw_text(rt, "ДИКТОВКА", &res.fmt_section, RectF::xywh(ix, card_dict.top + 8.0, 200.0, 16.0), p.text_secondary);
+    draw_text(rt, s.sec_dictation, &res.fmt_section, RectF::xywh(ix, card_dict.top + 8.0, 200.0, 16.0), p.text_secondary);
 
-    draw_text(rt, "Хоткей", &res.fmt_body, RectF::xywh(ix, btn_hotkey.top, 92.0, btn_hotkey.height()), p.text_secondary);
-    let caps = hotkey_keycaps(&st.config.hotkey);
+    draw_text(rt, s.lbl_hotkey, &res.fmt_body, RectF::xywh(ix, btn_hotkey.top, 92.0, btn_hotkey.height()), p.text_secondary);
+    let caps = hotkey_keycaps_for(&st.config.hotkey, ui_lang);
     draw_keycaps(
         rt,
         res,
         RectF::xywh(ix + 100.0, btn_hotkey.top, btn_hotkey.left - (ix + 108.0), btn_hotkey.height()),
         &caps,
         st.capturing_hotkey,
+        s.btn_press_keys,
         p,
     );
     draw_button(
         rt,
         res,
         btn_hotkey,
-        if st.capturing_hotkey { "Отмена" } else { "Изменить" },
+        if st.capturing_hotkey { s.btn_cancel } else { s.btn_change },
         ButtonStyle::Secondary,
         st.hovered == Some(ControlId::HotkeyBtn),
         false,
@@ -1460,12 +1635,12 @@ fn paint_tab_dictation(
         p,
     );
 
-    draw_text(rt, "Активация", &res.fmt_body, RectF::xywh(ix, seg_mode.top, 92.0, seg_mode.height()), p.text_secondary);
+    draw_text(rt, s.lbl_mode, &res.fmt_body, RectF::xywh(ix, seg_mode.top, 92.0, seg_mode.height()), p.text_secondary);
     let modes = [TriggerMode::Hybrid, TriggerMode::PushToTalk, TriggerMode::Toggle];
     let mode_labels = [
-        trigger_mode_segment_label(modes[0]),
-        trigger_mode_segment_label(modes[1]),
-        trigger_mode_segment_label(modes[2]),
+        trigger_mode_segment_label_for(modes[0], ui_lang),
+        trigger_mode_segment_label_for(modes[1], ui_lang),
+        trigger_mode_segment_label_for(modes[2], ui_lang),
     ];
     let mode_idx = modes.iter().position(|&m| m == st.config.trigger_mode).unwrap_or(0);
     let hov_mode = match st.hovered {
@@ -1474,8 +1649,8 @@ fn paint_tab_dictation(
     };
     draw_segmented(rt, res, seg_mode, &mode_labels, mode_idx, hov_mode, false, false, p);
 
-    draw_text(rt, "Способ ввода", &res.fmt_body, RectF::xywh(ix, seg_ins.top, 96.0, seg_ins.height()), p.text_secondary);
-    let ins_labels = ["Вставка по завершении", "Печать на лету (Toggle)"];
+    draw_text(rt, s.lbl_insert, &res.fmt_body, RectF::xywh(ix, seg_ins.top, 96.0, seg_ins.height()), p.text_secondary);
+    let ins_labels = [s.insert_paste, s.insert_live];
     let ins_idx = if st.config.insert_mode == InsertMode::LiveTyping { 1 } else { 0 };
     let hov_ins = match st.hovered {
         Some(ControlId::InsertSeg(i)) => Some(i),
@@ -1483,15 +1658,15 @@ fn paint_tab_dictation(
     };
     draw_segmented(rt, res, seg_ins, &ins_labels, ins_idx, hov_ins, false, false, p);
 
-    draw_text(rt, "Язык", &res.fmt_body, RectF::xywh(ix, lang_drop.top, 92.0, lang_drop.height()), p.text_secondary);
+    draw_text(rt, s.lbl_rec_lang, &res.fmt_body, RectF::xywh(ix, lang_drop.top, 92.0, lang_drop.height()), p.text_secondary);
     let lang_label = match &st.config.language_preference {
-        LanguagePreference::Auto => "Автоопределение (tinylid)".to_string(),
+        LanguagePreference::Auto => s.lang_auto.to_string(),
         LanguagePreference::Fixed(code) => lang_label_with_code(code),
     };
     draw_selector(rt, res, lang_drop, &lang_label, st.hovered == Some(ControlId::LangDropdown), false, p);
 
     draw_card(rt, card_mic, CARD_R, p);
-    draw_text(rt, "МИКРОФОН", &res.fmt_section, RectF::xywh(ix, card_mic.top + 8.0, 200.0, 16.0), p.text_secondary);
+    draw_text(rt, s.sec_mic, &res.fmt_section, RectF::xywh(ix, card_mic.top + 8.0, 200.0, 16.0), p.text_secondary);
     draw_selector(
         rt,
         res,
@@ -1501,13 +1676,13 @@ fn paint_tab_dictation(
         false,
         p,
     );
-    draw_text(rt, "Уровень", &res.fmt_caption, RectF::xywh(ix, vu.top - 4.0, 58.0, 18.0), p.text_secondary);
+    draw_text(rt, s.lbl_level, &res.fmt_caption, RectF::xywh(ix, vu.top - 4.0, 58.0, 18.0), p.text_secondary);
     draw_vu_meter(rt, vu, st.mic_level_smooth, st.mic_testing, p);
     draw_button(
         rt,
         res,
         btn_mic,
-        if st.mic_testing { "Стоп" } else { "Проверить" },
+        if st.mic_testing { s.btn_mic_stop } else { s.btn_mic_test },
         if st.mic_testing { ButtonStyle::Primary } else { ButtonStyle::Secondary },
         st.hovered == Some(ControlId::MicTestBtn),
         false,
@@ -1517,12 +1692,12 @@ fn paint_tab_dictation(
     );
 
     draw_card(rt, card_sys, CARD_R, p);
-    draw_text(rt, "ПАРАМЕТРЫ", &res.fmt_section, RectF::xywh(ix, card_sys.top + 8.0, 200.0, 16.0), p.text_secondary);
+    draw_text(rt, s.sec_system, &res.fmt_section, RectF::xywh(ix, card_sys.top + 8.0, 200.0, 16.0), p.text_secondary);
     let items = [
-        ("Показывать живой текст в оверлее", st.config.show_live_text, ControlId::SwitchLive),
-        ("Абзацы и перенос строк (tinypar)", st.config.enable_paragraphing, ControlId::SwitchPara),
-        ("Звуковые сигналы начала / окончания", st.config.sound_cues, ControlId::SwitchSound),
-        ("Запускать вместе с Windows", st.config.autostart, ControlId::SwitchAutostart),
+        (s.sw_live_text, st.config.show_live_text, ControlId::SwitchLive),
+        (s.sw_paragraphing, st.config.enable_paragraphing, ControlId::SwitchPara),
+        (s.sw_sound_cues, st.config.sound_cues, ControlId::SwitchSound),
+        (s.sw_autostart, st.config.autostart, ControlId::SwitchAutostart),
     ];
     for (idx, (label, on, cid)) in items.into_iter().enumerate() {
         draw_text(rt, label, &res.fmt_body, RectF::xywh(rows[idx].left, rows[idx].top, rows[idx].width() - 48.0, rows[idx].height()), p.text_primary);
@@ -1537,6 +1712,9 @@ fn paint_tab_languages(
     p: &ThemePalette,
 ) {
     let (filter_frame, sw_row, sw_btn, list_card, status_bar) = t1_rects();
+    let ui_lang = st.config.ui_language;
+    let resolved = ui_lang.resolve();
+    let s = tr(ui_lang);
     if let (Some(bg), Some(bd)) = (brush(rt, p.subtle_bg), brush(rt, p.border)) {
         unsafe {
             rt.FillRoundedRectangle(&filter_frame.rounded(8.0), &bg);
@@ -1545,7 +1723,7 @@ fn paint_tab_languages(
     }
     draw_text(
         rt,
-        "Авто для всех скачанных",
+        s.sw_auto_all_packs,
         &res.fmt_caption,
         RectF::xywh(sw_row.left, sw_row.top, sw_row.width() - 44.0, sw_row.height()),
         p.text_secondary,
@@ -1575,16 +1753,22 @@ fn paint_tab_languages(
         let dl_pct = st.pack_downloads.get(pack.id).copied();
 
         let status = if pack.embedded {
-            "Встроен"
+            s.badge_embedded
         } else if dl_pct.is_some() {
-            "Загрузка…"
+            s.badge_downloading
         } else if installed {
-            "Установлен"
+            s.badge_installed
         } else {
             "Hugging Face"
         };
         let langs_str = pack.langs.join(", ");
-        let title_line = format!("{}  ·  {:.1} МБ  ·  {}", pack.name_ru, pack.size_mb, status);
+        let title_line = format!(
+            "{}  ·  {:.1} {}  ·  {}",
+            pack_display_name(pack, resolved),
+            pack.size_mb,
+            s.unit_mb,
+            status
+        );
         draw_text(
             rt,
             &title_line,
@@ -1611,13 +1795,13 @@ fn paint_tab_languages(
         let has_del = installed && !pack.embedded && dl_pct.is_none();
         let (prim_r, del_r) = pack_row_buttons(list_card, row_y, has_del);
         let (prim_label, prim_style) = if dl_pct.is_some() {
-            ("Отмена", ButtonStyle::Secondary)
+            (s.btn_cancel, ButtonStyle::Secondary)
         } else if active {
-            ("Активен", ButtonStyle::Primary)
+            (s.badge_active, ButtonStyle::Primary)
         } else if installed {
-            ("Выбрать", ButtonStyle::Secondary)
+            (s.btn_select, ButtonStyle::Secondary)
         } else {
-            ("Скачать", ButtonStyle::Primary)
+            (s.btn_download, ButtonStyle::Primary)
         };
         draw_button(
             rt,
@@ -1636,7 +1820,7 @@ fn paint_tab_languages(
                 rt,
                 res,
                 dr,
-                "Удалить",
+                s.btn_delete,
                 ButtonStyle::GhostDanger,
                 st.hovered == Some(ControlId::PackDeleteBtn(idx)),
                 false,
@@ -1659,7 +1843,7 @@ fn paint_tab_languages(
     let hint = st
         .pack_status_msg
         .clone()
-        .unwrap_or_else(|| format!("Показано пакетов: {} из {}. Прокрутка колесом мыши.", packs.len(), all_packs().len()));
+        .unwrap_or_else(|| fmt_packs_shown(ui_lang, packs.len(), all_packs().len()));
     draw_text(rt, &hint, &res.fmt_caption, status_bar, p.text_secondary);
 }
 
@@ -1672,11 +1856,12 @@ fn paint_tab_dictionary(
     let (card_top, sw_ctx, seg_boost, card_hot, hot_frame, card_rep, rep_frame, btn_open, btn_save) =
         t2_rects();
     let ix = card_top.left + 14.0;
+    let s = tr(st.config.ui_language);
 
     draw_card(rt, card_top, CARD_R, p);
     draw_text(
         rt,
-        "Усиление терминов в нейросети (Context Biasing)",
+        s.sw_context_biasing,
         &res.fmt_body_medium,
         RectF::xywh(ix, card_top.top + 12.0, 420.0, 22.0),
         p.text_primary,
@@ -1691,12 +1876,12 @@ fn paint_tab_dictionary(
     );
     draw_text(
         rt,
-        "Сила усиления",
+        s.lbl_boost,
         &res.fmt_body,
         RectF::xywh(ix, seg_boost.top, 114.0, seg_boost.height()),
         p.text_secondary,
     );
-    let boost_labels = ["Низкая (0.9)", "Обычная (1.3)", "Сильная (1.8)"];
+    let boost_labels = [s.boost_low, s.boost_med, s.boost_high];
     let boost_idx = if st.dictionary.context_score <= 1.05 {
         0
     } else if st.dictionary.context_score >= 1.6 {
@@ -1723,7 +1908,7 @@ fn paint_tab_dictionary(
     draw_card(rt, card_hot, CARD_R, p);
     draw_text(
         rt,
-        "ПОДСКАЗКИ ТЕРМИНОВ (по одному слову или фразе на строку, до 32 активных)",
+        s.sec_hotwords,
         &res.fmt_section,
         RectF::xywh(ix, card_hot.top + 8.0, card_hot.width() - 28.0, 16.0),
         p.text_secondary,
@@ -1738,7 +1923,7 @@ fn paint_tab_dictionary(
     draw_card(rt, card_rep, CARD_R, p);
     draw_text(
         rt,
-        "АВТОЗАМЕНЫ (формат: откуда => куда, префикс [=] — с учётом регистра)",
+        s.sec_replacements,
         &res.fmt_section,
         RectF::xywh(ix, card_rep.top + 8.0, card_rep.width() - 28.0, 16.0),
         p.text_secondary,
@@ -1754,7 +1939,7 @@ fn paint_tab_dictionary(
         rt,
         res,
         btn_open,
-        "Открыть JSON…",
+        s.btn_open_json,
         ButtonStyle::Secondary,
         st.hovered == Some(ControlId::OpenDictJsonBtn),
         false,
@@ -1775,7 +1960,7 @@ fn paint_tab_dictionary(
         rt,
         res,
         btn_save,
-        "Сохранить словарь",
+        s.btn_save_dict,
         ButtonStyle::Primary,
         st.hovered == Some(ControlId::SaveDictBtn),
         false,
@@ -1792,12 +1977,14 @@ fn paint_tab_history(
     p: &ThemePalette,
 ) {
     let (list_card, btn_clear) = t3_rects();
+    let ui_lang = st.config.ui_language;
+    let s = tr(ui_lang);
     draw_card(rt, list_card, CARD_R, p);
 
     if st.history.is_empty() {
         draw_text(
             rt,
-            "История диктовок пока пуста. Нажмите хоткей и скажите фразу.",
+            s.history_empty,
             &res.fmt_body_center,
             list_card.inset(24.0, 24.0),
             p.text_secondary,
@@ -1838,7 +2025,7 @@ fn paint_tab_history(
             rt,
             res,
             copy_r,
-            "Копировать",
+            s.btn_copy,
             ButtonStyle::Secondary,
             st.hovered == Some(ControlId::HistCopyBtn(idx)),
             false,
@@ -1850,7 +2037,7 @@ fn paint_tab_history(
             rt,
             res,
             del_r,
-            "Удалить",
+            s.btn_delete_item,
             ButtonStyle::GhostDanger,
             st.hovered == Some(ControlId::HistDeleteBtn(idx)),
             false,
@@ -1871,7 +2058,7 @@ fn paint_tab_history(
 
     draw_text(
         rt,
-        &format!("Сохранено записей: {} (максимум 50). Колесо мыши — прокрутка.", st.history.len()),
+        &fmt_history_count(ui_lang, st.history.len()),
         &res.fmt_caption,
         RectF::xywh(PAD_X, btn_clear.top, 380.0, 30.0),
         p.text_secondary,
@@ -1880,7 +2067,7 @@ fn paint_tab_history(
         rt,
         res,
         btn_clear,
-        "Очистить историю",
+        s.btn_clear_history,
         ButtonStyle::GhostDanger,
         st.hovered == Some(ControlId::HistClearBtn),
         false,
@@ -1950,7 +2137,7 @@ unsafe extern "system" fn settings_wnd_proc(
                     eh
                 };
 
-                let edit_filter = make_edit(ID_EDIT_FILTER, false, "Поиск языка или кода (fr, ja, ar)…");
+                let edit_filter = make_edit(ID_EDIT_FILTER, false, "");
                 let edit_hotwords = make_edit(ID_EDIT_HOTWORDS, true, "");
                 let edit_replacements = make_edit(ID_EDIT_REPLACEMENTS, true, "");
 
@@ -1969,6 +2156,7 @@ unsafe extern "system" fn settings_wnd_proc(
                     st.palette
                 };
                 // Все синхронные Win32-вызовы строго вне RefCell::borrow_mut!
+                sync_localized_chrome(&clone);
                 sync_dict_text_boxes(&clone);
                 sync_child_controls(&clone);
                 apply_dwm_window_theme(hwnd, &palette);
@@ -2367,6 +2555,23 @@ mod tests {
         assert!(!saved.context_enabled);
         assert!((saved.context_score - 1.8).abs() < 1e-4);
         assert_eq!(saved.hotwords, vec!["TinyASR", "Словоток"]);
+
+        // Switch across all 7 explicit UI languages and repaint without reentrancy panic.
+        for lang in [
+            UiLanguage::Ru,
+            UiLanguage::En,
+            UiLanguage::Uk,
+            UiLanguage::De,
+            UiLanguage::Fr,
+            UiLanguage::Es,
+            UiLanguage::Zh,
+            UiLanguage::Auto,
+        ] {
+            win.set_ui_language(lang);
+            unsafe {
+                let _ = SendMessageW(win.hwnd(), WM_PAINT, Some(WPARAM(0)), Some(LPARAM(0)));
+            }
+        }
         win.hide();
     }
 }
