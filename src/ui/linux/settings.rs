@@ -900,6 +900,22 @@ impl SettingsWindow {
         rebuild_pack_list(w, &self.state);
     }
 
+    pub fn set_ui_language(&self, lang: UiLanguage) {
+        let prev_suppress = {
+            let mut st = self.state.borrow_mut();
+            if st.config.ui_language == lang {
+                return;
+            }
+            st.config.ui_language = lang;
+            let prev = st.suppress_signals;
+            st.suppress_signals = true;
+            prev
+        };
+        apply_ui_language(&self.widgets, &self.state);
+        self.widgets.ui_lang_dd.set_selected(ui_lang_index(lang));
+        self.state.borrow_mut().suppress_signals = prev_suppress;
+    }
+
     pub fn hide(&self) {
         stop_capture_and_mic(&self.widgets, &self.state);
         self.widgets.window.set_visible(false);

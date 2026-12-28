@@ -7,7 +7,9 @@ use std::process::Child;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use std::time::Instant;
 
 use crate::storage::logger::{LogLevel, log_event};
 use crate::storage::paths;
@@ -412,7 +414,7 @@ pub fn run_apply_update_mode(args: &ApplyArgs) -> i32 {
     );
     wait_for_pid_exit(args.pid, Duration::from_secs(15));
 
-    let res = {
+    let res: Result<(), String> = {
         #[cfg(target_os = "windows")]
         {
             windows_imp::apply_in_trampoline(args)
