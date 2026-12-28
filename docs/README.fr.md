@@ -2,6 +2,14 @@
 
 # Slovotok (`Словоток`)
 
+<p align="left">
+  <a href="https://github.com/andrej-gorochko/slovotok/releases/latest"><img src="https://img.shields.io/github/v/release/andrej-gorochko/slovotok?style=flat-square&color=0A815E&logo=github" alt="Latest release" /></a>
+  <a href="https://github.com/andrej-gorochko/slovotok/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/andrej-gorochko/slovotok/ci.yml?branch=main&style=flat-square&logo=githubactions&label=CI" alt="CI status" /></a>
+  <a href="../LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-0A815E?style=flat-square" alt="License GPL-3.0-or-later" /></a>
+  <img src="https://img.shields.io/badge/Voix-75%20langues-10B981?style=flat-square" alt="75 speech languages" />
+  <img src="https://img.shields.io/badge/Interface-7%20langues-3B82F6?style=flat-square" alt="7 UI languages" />
+</p>
+
 Application de dictée vocale et de transcription audio hors ligne pour **Windows 10/11 x64** et **Linux x86_64**, écrite en **Rust** pur (`Win32 / Direct2D / WASAPI / WinHTTP` sous Windows ; `GTK 4 / ksni / x11rb / ALSA / PulseAudio / PipeWire` sous Linux), basée sur **[tinyasr v10](https://github.com/dkaraush/tinyasr)** (`commit 39021c5372df3d311c9968583c60331e03ab097b`).
 
 Fork de [sefga/dictor-tinyasr](https://github.com/sefga/dictor-tinyasr) (`v0.3.2`, commit `38d9f6d`), distribué sous licence **GPL-3.0-or-later**.
@@ -9,6 +17,12 @@ Fork de [sefga/dictor-tinyasr](https://github.com/sefga/dictor-tinyasr) (`v0.3.2
 - Dépôt : https://github.com/andrej-gorochko/slovotok
 - Dernière version (`slovotok.exe`, `slovotok-linux-x86_64.tar.gz`, `SHA256SUMS.txt`, licences) : https://github.com/andrej-gorochko/slovotok/releases/latest
 - Journal des modifications : [CHANGELOG.md](../CHANGELOG.md)
+
+<p align="center">
+  <a href="https://github.com/andrej-gorochko/slovotok/releases/latest/download/slovotok.exe"><img src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger%20pour%20Windows%20x64-slovotok.exe-0078D4?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4%3D" alt="Télécharger Slovotok pour Windows x64" height="36" /></a>
+  <a href="https://github.com/andrej-gorochko/slovotok/releases/latest/download/slovotok-linux-x86_64.tar.gz"><img src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger%20pour%20Linux%20x86__64-.tar.gz-E95420?style=for-the-badge&logo=linux&logoColor=white" alt="Télécharger Slovotok pour Linux x86_64" height="36" /></a>
+  <a href="https://github.com/andrej-gorochko/slovotok/releases/latest"><img src="https://img.shields.io/github/v/release/andrej-gorochko/slovotok?style=for-the-badge&label=Toutes%20les%20versions&color=0A815E&logo=github&logoColor=white" alt="Toutes les versions sur GitHub" height="36" /></a>
+</p>
 
 <p align="center">
   <img src="assets/screenshot-en.png" alt="Paramètres Slovotok — onglet Dictée" width="49%" />
@@ -33,9 +47,9 @@ Téléchargez la dernière version depuis [GitHub Releases](https://github.com/a
 
 | Plateforme | Archive / fichier | Contenu |
 | --- | --- | --- |
-| **Windows 10/11 x64** | `slovotok.exe` | Exécutable portable autonome (CRT statique) |
-| **Linux x86_64** | `slovotok-linux-x86_64.tar.gz` | `slovotok`, `slovotok.desktop`, `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES.md` |
-| **Sommes de contrôle** | `SHA256SUMS.txt` | Empreintes SHA-256 pour vérifier l'intégrité des fichiers |
+| **Windows 10/11 x64** | [`slovotok.exe`](https://github.com/andrej-gorochko/slovotok/releases/latest/download/slovotok.exe) | Exécutable portable autonome (CRT statique) |
+| **Linux x86_64** | [`slovotok-linux-x86_64.tar.gz`](https://github.com/andrej-gorochko/slovotok/releases/latest/download/slovotok-linux-x86_64.tar.gz) | `slovotok`, `slovotok.desktop`, `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES.md` |
+| **Sommes de contrôle** | [`SHA256SUMS.txt`](https://github.com/andrej-gorochko/slovotok/releases/latest/download/SHA256SUMS.txt) | Empreintes SHA-256 pour vérifier l'intégrité des fichiers |
 
 ## Prérequis Linux et notes Wayland / X11
 

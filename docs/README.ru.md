@@ -2,6 +2,14 @@
 
 # Словоток (`Slovotok`)
 
+<p align="left">
+  <a href="https://github.com/andrej-gorochko/slovotok/releases/latest"><img src="https://img.shields.io/github/v/release/andrej-gorochko/slovotok?style=flat-square&color=0A815E&logo=github" alt="Latest release" /></a>
+  <a href="https://github.com/andrej-gorochko/slovotok/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/andrej-gorochko/slovotok/ci.yml?branch=main&style=flat-square&logo=githubactions&label=CI" alt="CI status" /></a>
+  <a href="../LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-0A815E?style=flat-square" alt="License GPL-3.0-or-later" /></a>
+  <img src="https://img.shields.io/badge/%D0%A0%D0%B5%D1%87%D1%8C-75%20%D1%8F%D0%B7%D1%8B%D0%BA%D0%BE%D0%B2-10B981?style=flat-square" alt="75 speech languages" />
+  <img src="https://img.shields.io/badge/%D0%98%D0%BD%D1%82%D0%B5%D1%80%D1%84%D0%B5%D0%B9%D1%81-7%20%D1%8F%D0%B7%D1%8B%D0%BA%D0%BE%D0%B2-3B82F6?style=flat-square" alt="7 UI languages" />
+</p>
+
 Локальное офлайн-приложение голосового ввода и расшифровки аудио для **Windows 10/11 x64** и **Linux x86_64** на чистом **Rust** (`Win32 / Direct2D / WASAPI / WinHTTP` на Windows; `GTK 4 / ksni / x11rb / ALSA / PulseAudio / PipeWire` на Linux) на базе **[tinyasr v10](https://github.com/dkaraush/tinyasr)** (`commit 39021c5372df3d311c9968583c60331e03ab097b`).
 
 Форк [sefga/dictor-tinyasr](https://github.com/sefga/dictor-tinyasr) (`v0.3.2`, commit `38d9f6d`), распространяется под лицензией **GPL-3.0-or-later**.
@@ -9,6 +17,12 @@
 - Репозиторий: https://github.com/andrej-gorochko/slovotok
 - Последний релиз (`slovotok.exe`, `slovotok-linux-x86_64.tar.gz`, `SHA256SUMS.txt`, лицензии): https://github.com/andrej-gorochko/slovotok/releases/latest
 - История изменений: [CHANGELOG.md](../CHANGELOG.md)
+
+<p align="center">
+  <a href="https://github.com/andrej-gorochko/slovotok/releases/latest/download/slovotok.exe"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20%D0%B4%D0%BB%D1%8F%20Windows%20x64-slovotok.exe-0078D4?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4%3D" alt="Скачать Словоток для Windows x64" height="36" /></a>
+  <a href="https://github.com/andrej-gorochko/slovotok/releases/latest/download/slovotok-linux-x86_64.tar.gz"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20%D0%B4%D0%BB%D1%8F%20Linux%20x86__64-.tar.gz-E95420?style=for-the-badge&logo=linux&logoColor=white" alt="Скачать Словоток для Linux x86_64" height="36" /></a>
+  <a href="https://github.com/andrej-gorochko/slovotok/releases/latest"><img src="https://img.shields.io/github/v/release/andrej-gorochko/slovotok?style=for-the-badge&label=%D0%92%D1%81%D0%B5%20%D1%80%D0%B5%D0%BB%D0%B8%D0%B7%D1%8B&color=0A815E&logo=github&logoColor=white" alt="Все релизы на GitHub" height="36" /></a>
+</p>
 
 <p align="center">
   <img src="assets/screenshot-ru.png" alt="Настройки Словоток — вкладка Диктовка (русский интерфейс)" width="49%" />
@@ -33,9 +47,9 @@
 
 | Платформа | Файл | Содержимое |
 | --- | --- | --- |
-| **Windows 10/11 x64** | `slovotok.exe` | Портативный исполняемый файл (static CRT) |
-| **Linux x86_64** | `slovotok-linux-x86_64.tar.gz` | `slovotok`, `slovotok.desktop`, `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES.md` |
-| **Контрольные суммы** | `SHA256SUMS.txt` | Хэши SHA-256 для проверки целостности релизных файлов |
+| **Windows 10/11 x64** | [`slovotok.exe`](https://github.com/andrej-gorochko/slovotok/releases/latest/download/slovotok.exe) | Портативный исполняемый файл (static CRT) |
+| **Linux x86_64** | [`slovotok-linux-x86_64.tar.gz`](https://github.com/andrej-gorochko/slovotok/releases/latest/download/slovotok-linux-x86_64.tar.gz) | `slovotok`, `slovotok.desktop`, `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES.md` |
+| **Контрольные суммы** | [`SHA256SUMS.txt`](https://github.com/andrej-gorochko/slovotok/releases/latest/download/SHA256SUMS.txt) | Хэши SHA-256 для проверки целостности релизных файлов |
 
 ## Требования к окружению Linux и особенности Wayland / X11
 

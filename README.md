@@ -2,6 +2,14 @@
 
 # Slovotok (`Словоток`)
 
+<p align="left">
+  <a href="https://github.com/andrej-gorochko/slovotok/releases/latest"><img src="https://img.shields.io/github/v/release/andrej-gorochko/slovotok?style=flat-square&color=0A815E&logo=github" alt="Latest release" /></a>
+  <a href="https://github.com/andrej-gorochko/slovotok/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/andrej-gorochko/slovotok/ci.yml?branch=main&style=flat-square&logo=githubactions&label=CI" alt="CI status" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-0A815E?style=flat-square" alt="License GPL-3.0-or-later" /></a>
+  <img src="https://img.shields.io/badge/Speech-75%20languages-10B981?style=flat-square" alt="75 speech languages" />
+  <img src="https://img.shields.io/badge/UI-7%20languages-3B82F6?style=flat-square" alt="7 UI languages" />
+</p>
+
 Offline local voice dictation and audio transcription desktop app for **Windows 10/11 x64** and **Linux x86_64**, written in pure **Rust** (`Win32 / Direct2D / WASAPI / WinHTTP` on Windows; `GTK 4 / ksni / x11rb / ALSA / PulseAudio / PipeWire` on Linux) on top of **[tinyasr v10](https://github.com/dkaraush/tinyasr)** (`commit 39021c5372df3d311c9968583c60331e03ab097b`).
 
 Fork of [sefga/dictor-tinyasr](https://github.com/sefga/dictor-tinyasr) (`v0.3.2`, commit `38d9f6d`), licensed under **GPL-3.0-or-later**.
@@ -9,6 +17,12 @@ Fork of [sefga/dictor-tinyasr](https://github.com/sefga/dictor-tinyasr) (`v0.3.2
 - Repository: https://github.com/andrej-gorochko/slovotok
 - Latest release (`slovotok.exe`, `slovotok-linux-x86_64.tar.gz`, `SHA256SUMS.txt`, licenses): https://github.com/andrej-gorochko/slovotok/releases/latest
 - Changelog: [CHANGELOG.md](CHANGELOG.md)
+
+<p align="center">
+  <a href="https://github.com/andrej-gorochko/slovotok/releases/latest/download/slovotok.exe"><img src="https://img.shields.io/badge/Download%20Windows%20x64-slovotok.exe-0078D4?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4%3D" alt="Download Slovotok for Windows x64" height="36" /></a>
+  <a href="https://github.com/andrej-gorochko/slovotok/releases/latest/download/slovotok-linux-x86_64.tar.gz"><img src="https://img.shields.io/badge/Download%20Linux%20x86__64-.tar.gz-E95420?style=for-the-badge&logo=linux&logoColor=white" alt="Download Slovotok for Linux x86_64" height="36" /></a>
+  <a href="https://github.com/andrej-gorochko/slovotok/releases/latest"><img src="https://img.shields.io/github/v/release/andrej-gorochko/slovotok?style=for-the-badge&label=All%20Releases&color=0A815E&logo=github&logoColor=white" alt="All GitHub Releases" height="36" /></a>
+</p>
 
 <p align="center">
   <img src="docs/assets/screenshot-en.png" alt="Slovotok settings — Dictation tab (English UI)" width="49%" />
@@ -33,9 +47,9 @@ Download the latest release from [GitHub Releases](https://github.com/andrej-gor
 
 | Platform | Asset | Contents |
 | --- | --- | --- |
-| **Windows 10/11 x64** | `slovotok.exe` | Portable single-file executable (static CRT) |
-| **Linux x86_64** | `slovotok-linux-x86_64.tar.gz` | `slovotok`, `slovotok.desktop`, `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES.md` |
-| **Checksums** | `SHA256SUMS.txt` | SHA-256 verification hashes for all release binaries |
+| **Windows 10/11 x64** | [`slovotok.exe`](https://github.com/andrej-gorochko/slovotok/releases/latest/download/slovotok.exe) | Portable single-file executable (static CRT) |
+| **Linux x86_64** | [`slovotok-linux-x86_64.tar.gz`](https://github.com/andrej-gorochko/slovotok/releases/latest/download/slovotok-linux-x86_64.tar.gz) | `slovotok`, `slovotok.desktop`, `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES.md` |
+| **Checksums** | [`SHA256SUMS.txt`](https://github.com/andrej-gorochko/slovotok/releases/latest/download/SHA256SUMS.txt) | SHA-256 verification hashes for all release binaries |
 
 ## Linux Runtime Requirements & Wayland / X11 Notes
 
