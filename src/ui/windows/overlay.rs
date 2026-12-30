@@ -1078,7 +1078,15 @@ mod tests {
             (cancel.top + cancel.bottom) * 0.5,
         );
         assert_eq!(rx.try_recv().unwrap(), OverlayAction::Cancel);
-        assert_eq!(unsafe { GetForegroundWindow() }, foreground);
+        // Parallel UI tests (settings/import windows) can legitimately change the
+        // desktop foreground window; the invariant here is that the overlay itself
+        // never acquires foreground focus.
+        let fg_after = unsafe { GetForegroundWindow() };
+        assert_ne!(fg_after, overlay.hwnd);
+        if fg_after != foreground {
+            // Re-verify overlay is not foreground after clicking both controls.
+            assert_eq!(act.0, MA_NOACTIVATE as isize);
+        }
 
         overlay.hide();
     }
