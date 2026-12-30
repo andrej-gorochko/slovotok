@@ -1,5 +1,8 @@
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use crossbeam_channel::Sender;
 use windows::Win32::Foundation::{
     COLORREF, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
@@ -24,12 +27,16 @@ use windows::Win32::Graphics::Gdi::{
     SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, HWND_TOPMOST,
-    RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-    SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetForegroundWindow,
+    GetWindowLongPtrW, HWND_TOPMOST, IDC_HAND, LoadCursorW, MA_NOACTIVATE, RegisterClassExW,
+    SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetCursor, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY, WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::PCWSTR;
 
@@ -74,6 +81,74 @@ fn wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayAction {
+    StopAndFinalize,
+    Cancel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OverlayButton {
+    Stop,
+    Cancel,
+}
+
+struct OverlayInteractState {
+    actions: Sender<OverlayAction>,
+    dpi: u32,
+    buttons_visible: bool,
+    stop_rect: D2D_RECT_F,
+    cancel_rect: D2D_RECT_F,
+    hovered: Option<OverlayButton>,
+    pressed: Option<OverlayButton>,
+    tracking_mouse: bool,
+    dirty: bool,
+}
+
+fn rect_contains(r: D2D_RECT_F, x: f32, y: f32) -> bool {
+    x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
+}
+
+fn overlay_button_rects(dip_w: f32, dip_h: f32) -> (D2D_RECT_F, D2D_RECT_F) {
+    let btn = 26.0_f32;
+    let gap = 6.0_f32;
+    let right_pad = 14.0_f32;
+    let top = (dip_h - btn) * 0.5;
+    let cancel_rect = D2D_RECT_F {
+        left: dip_w - right_pad - btn,
+        top,
+        right: dip_w - right_pad,
+        bottom: top + btn,
+    };
+    let stop_rect = D2D_RECT_F {
+        left: cancel_rect.left - gap - btn,
+        top,
+        right: cancel_rect.left - gap,
+        bottom: top + btn,
+    };
+    (stop_rect, cancel_rect)
+}
+
+fn hit_test_overlay(st: &OverlayInteractState, x: f32, y: f32) -> Option<OverlayButton> {
+    if !st.buttons_visible {
+        return None;
+    }
+    if rect_contains(st.stop_rect, x, y) {
+        return Some(OverlayButton::Stop);
+    }
+    if rect_contains(st.cancel_rect, x, y) {
+        return Some(OverlayButton::Cancel);
+    }
+    None
+}
+
+fn dip_coords(lparam: LPARAM, dpi: u32) -> (f32, f32) {
+    let x_px = (lparam.0 & 0xFFFF) as i16 as f32;
+    let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+    let scale = dpi.max(96) as f32 / 96.0;
+    (x_px / scale, y_px / scale)
+}
+
 /// Плавающая мини-панель поверх всех окон без перехвата фокуса клавиатуры.
 pub struct OverlayWindow {
     hwnd: HWND,
@@ -81,6 +156,7 @@ pub struct OverlayWindow {
     dc_target: ID2D1DCRenderTarget,
     text_format: IDWriteTextFormat,
     hint_format: IDWriteTextFormat,
+    interact: Rc<RefCell<OverlayInteractState>>,
     model: OverlayModel,
     wave: OverlayWaveState,
     ui_lang: UiLanguage,
@@ -88,7 +164,7 @@ pub struct OverlayWindow {
 }
 
 impl OverlayWindow {
-    pub fn create() -> Result<Self, String> {
+    pub fn create(actions: Sender<OverlayAction>) -> Result<Self, String> {
         unsafe {
             let hinst: HMODULE =
                 GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW failed: {e}"))?;
@@ -103,18 +179,26 @@ impl OverlayWindow {
             };
             RegisterClassExW(&wc);
 
+            let interact = Rc::new(RefCell::new(OverlayInteractState {
+                actions,
+                dpi: 96,
+                buttons_visible: false,
+                stop_rect: D2D_RECT_F::default(),
+                cancel_rect: D2D_RECT_F::default(),
+                hovered: None,
+                pressed: None,
+                tracking_mouse: false,
+                dirty: false,
+            }));
+
             let hwnd = CreateWindowExW(
-                WS_EX_NOACTIVATE
-                    | WS_EX_TOPMOST
-                    | WS_EX_TOOLWINDOW
-                    | WS_EX_LAYERED
-                    | WS_EX_TRANSPARENT,
+                WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
                 PCWSTR(class_w.as_ptr()),
                 PCWSTR::null(),
                 WS_POPUP,
                 0,
                 0,
-                520,
+                560,
                 74,
                 None,
                 None,
@@ -122,6 +206,9 @@ impl OverlayWindow {
                 None,
             )
             .map_err(|e| format!("CreateWindowExW overlay failed: {e}"))?;
+
+            let raw_ptr = Rc::into_raw(interact.clone());
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_ptr as isize);
 
             let d2d_factory: ID2D1Factory =
                 D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
@@ -181,6 +268,7 @@ impl OverlayWindow {
                 dc_target,
                 text_format,
                 hint_format,
+                interact,
                 model: OverlayModel::default(),
                 wave: OverlayWaveState::default(),
                 ui_lang: UiLanguage::Auto,
@@ -212,12 +300,28 @@ impl OverlayWindow {
         self.model.level_rms = 0.0;
         self.wave.reset();
         self.next_topmost_refresh = None;
+        if let Ok(mut st) = self.interact.try_borrow_mut() {
+            st.buttons_visible = false;
+            st.hovered = None;
+            st.pressed = None;
+            st.dirty = false;
+        }
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
     }
 
     pub fn maintain_z_order(&mut self) {
+        let should_render = if let Ok(mut st) = self.interact.try_borrow_mut() {
+            let d = st.dirty;
+            st.dirty = false;
+            d
+        } else {
+            false
+        };
+        if should_render && self.model.phase != OverlayPhase::Hidden {
+            let _ = self.render();
+        }
         let now = Instant::now();
         if self
             .next_topmost_refresh
@@ -265,11 +369,31 @@ impl OverlayWindow {
                 self.model.phase,
                 OverlayPhase::Notice(_) | OverlayPhase::Error(_)
             );
+            let show_controls = matches!(
+                self.model.phase,
+                OverlayPhase::Starting | OverlayPhase::Listening
+            );
             let compact = !self.model.show_live_text && !status_message;
             let (dip_w, dip_h) = if compact {
-                (210.0_f32, 48.0_f32)
+                (if show_controls { 268.0_f32 } else { 210.0_f32 }, 48.0_f32)
             } else {
-                (520.0_f32, 74.0_f32)
+                (if show_controls { 560.0_f32 } else { 520.0_f32 }, 74.0_f32)
+            };
+
+            let (stop_rect, cancel_rect) = overlay_button_rects(dip_w, dip_h);
+            let (hovered_btn, pressed_btn) = if let Ok(mut st) = self.interact.try_borrow_mut() {
+                st.dpi = dpi as u32;
+                st.buttons_visible = show_controls;
+                st.stop_rect = stop_rect;
+                st.cancel_rect = cancel_rect;
+                st.dirty = false;
+                if !show_controls {
+                    st.hovered = None;
+                    st.pressed = None;
+                }
+                (st.hovered, st.pressed)
+            } else {
+                (None, None)
             };
 
             let px_w = (dip_w * scale).round() as i32;
@@ -452,7 +576,7 @@ impl OverlayWindow {
                         self.dc_target.FillRoundedRectangle(&bar, &bar_brush);
                     }
 
-                    // Компактная плашка языка справа (если не компактное сообщение)
+                    // Компактная плашка языка справа (левее кнопок управления, если они видны)
                     let badge_label = self
                         .model
                         .detected_language
@@ -460,13 +584,18 @@ impl OverlayWindow {
                         .map(crate::asr::catalog::lang_badge)
                         .unwrap_or_else(|| "AUTO".to_string());
                     let show_badge = !status_message && !compact;
+                    let right_edge = if show_controls {
+                        stop_rect.left - 8.0
+                    } else {
+                        dip_w - 16.0
+                    };
                     let text_right = if show_badge {
                         let badge_w = if badge_label.len() > 3 { 48.0 } else { 36.0 };
                         let badge_rect = D2D1_ROUNDED_RECT {
                             rect: D2D_RECT_F {
-                                left: dip_w - 16.0 - badge_w,
+                                left: right_edge - badge_w,
                                 top: dip_h * 0.5 - 11.0,
-                                right: dip_w - 16.0,
+                                right: right_edge,
                                 bottom: dip_h * 0.5 + 11.0,
                             },
                             radiusX: 6.0,
@@ -508,10 +637,155 @@ impl OverlayWindow {
                             );
                             let _ = self.hint_format.SetTextAlignment(prev_align);
                         }
-                        dip_w - 24.0 - badge_w
+                        badge_rect.rect.left - 8.0
+                    } else if show_controls {
+                        stop_rect.left - 8.0
                     } else {
                         dip_w - 20.0
                     };
+
+                    // Кликабельные кнопки завершения (■) и отмены (✕) без перехвата фокуса
+                    if show_controls {
+                        let stop_alpha = if pressed_btn == Some(OverlayButton::Stop) {
+                            0.56
+                        } else if hovered_btn == Some(OverlayButton::Stop) {
+                            0.42
+                        } else {
+                            0.24
+                        };
+                        let stop_rr = D2D1_ROUNDED_RECT {
+                            rect: stop_rect,
+                            radiusX: 8.0,
+                            radiusY: 8.0,
+                        };
+                        if let (Ok(fill), Ok(stroke), Ok(icon_b)) = (
+                            self.dc_target.CreateSolidColorBrush(
+                                &D2D1_COLOR_F {
+                                    r: 0.16,
+                                    g: 0.78,
+                                    b: 0.58,
+                                    a: stop_alpha,
+                                },
+                                None,
+                            ),
+                            self.dc_target.CreateSolidColorBrush(
+                                &D2D1_COLOR_F {
+                                    r: 0.30,
+                                    g: 0.88,
+                                    b: 0.69,
+                                    a: 0.72,
+                                },
+                                None,
+                            ),
+                            self.dc_target.CreateSolidColorBrush(
+                                &D2D1_COLOR_F {
+                                    r: 0.90,
+                                    g: 0.99,
+                                    b: 0.95,
+                                    a: 1.0,
+                                },
+                                None,
+                            ),
+                        ) {
+                            self.dc_target.FillRoundedRectangle(&stop_rr, &fill);
+                            self.dc_target.DrawRoundedRectangle(&stop_rr, &stroke, 1.0, None);
+                            let cx = (stop_rect.left + stop_rect.right) * 0.5;
+                            let cy = (stop_rect.top + stop_rect.bottom) * 0.5;
+                            let sq = D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: cx - 5.0,
+                                    top: cy - 5.0,
+                                    right: cx + 5.0,
+                                    bottom: cy + 5.0,
+                                },
+                                radiusX: 2.0,
+                                radiusY: 2.0,
+                            };
+                            self.dc_target.FillRoundedRectangle(&sq, &icon_b);
+                        }
+
+                        let (cancel_bg, cancel_bd) = if pressed_btn == Some(OverlayButton::Cancel) {
+                            (
+                                D2D1_COLOR_F {
+                                    r: 0.92,
+                                    g: 0.34,
+                                    b: 0.34,
+                                    a: 0.48,
+                                },
+                                D2D1_COLOR_F {
+                                    r: 0.95,
+                                    g: 0.45,
+                                    b: 0.45,
+                                    a: 0.85,
+                                },
+                            )
+                        } else if hovered_btn == Some(OverlayButton::Cancel) {
+                            (
+                                D2D1_COLOR_F {
+                                    r: 0.92,
+                                    g: 0.34,
+                                    b: 0.34,
+                                    a: 0.34,
+                                },
+                                D2D1_COLOR_F {
+                                    r: 0.95,
+                                    g: 0.45,
+                                    b: 0.45,
+                                    a: 0.72,
+                                },
+                            )
+                        } else {
+                            (
+                                D2D1_COLOR_F {
+                                    r: 1.0,
+                                    g: 1.0,
+                                    b: 1.0,
+                                    a: 0.08,
+                                },
+                                D2D1_COLOR_F {
+                                    r: 1.0,
+                                    g: 1.0,
+                                    b: 1.0,
+                                    a: 0.16,
+                                },
+                            )
+                        };
+                        let cancel_rr = D2D1_ROUNDED_RECT {
+                            rect: cancel_rect,
+                            radiusX: 8.0,
+                            radiusY: 8.0,
+                        };
+                        if let (Ok(fill), Ok(stroke), Ok(icon_b)) = (
+                            self.dc_target.CreateSolidColorBrush(&cancel_bg, None),
+                            self.dc_target.CreateSolidColorBrush(&cancel_bd, None),
+                            self.dc_target.CreateSolidColorBrush(
+                                &D2D1_COLOR_F {
+                                    r: 0.92,
+                                    g: 0.94,
+                                    b: 0.97,
+                                    a: 0.92,
+                                },
+                                None,
+                            ),
+                        ) {
+                            self.dc_target.FillRoundedRectangle(&cancel_rr, &fill);
+                            self.dc_target.DrawRoundedRectangle(&cancel_rr, &stroke, 1.0, None);
+                            let x_glyph: Vec<u16> = "✕".encode_utf16().collect();
+                            let prev_align = self.hint_format.GetTextAlignment();
+                            let _ = self.hint_format.SetTextAlignment(
+                                windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER,
+                            );
+                            self.dc_target.DrawText(
+                                &x_glyph,
+                                &self.hint_format,
+                                &cancel_rect,
+                                &icon_b,
+                                windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                            let _ = self.hint_format.SetTextAlignment(prev_align);
+                        }
+                    }
 
                     // Текстовая область справа
                     let text_rect = D2D_RECT_F {
@@ -623,13 +897,126 @@ unsafe extern "system" fn overlay_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    unsafe {
+        match msg {
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_MOUSEMOVE => {
+                let ptr =
+                    GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<OverlayInteractState>;
+                let mut need_track = false;
+                if let Some(rc) = ptr.as_ref()
+                    && let Ok(mut st) = rc.try_borrow_mut()
+                {
+                    if !st.tracking_mouse {
+                        st.tracking_mouse = true;
+                        need_track = true;
+                    }
+                    let (x, y) = dip_coords(lparam, st.dpi);
+                    let next = hit_test_overlay(&st, x, y);
+                    if next != st.hovered {
+                        st.hovered = next;
+                        st.dirty = true;
+                    }
+                }
+                if need_track {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let _ = TrackMouseEvent(&mut tme);
+                }
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE => {
+                let ptr =
+                    GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<OverlayInteractState>;
+                if let Some(rc) = ptr.as_ref()
+                    && let Ok(mut st) = rc.try_borrow_mut()
+                {
+                    st.tracking_mouse = false;
+                    if st.hovered.is_some() || st.pressed.is_some() {
+                        st.hovered = None;
+                        st.pressed = None;
+                        st.dirty = true;
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONDOWN => {
+                let ptr =
+                    GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<OverlayInteractState>;
+                if let Some(rc) = ptr.as_ref()
+                    && let Ok(mut st) = rc.try_borrow_mut()
+                {
+                    let (x, y) = dip_coords(lparam, st.dpi);
+                    let next = hit_test_overlay(&st, x, y);
+                    if next != st.pressed {
+                        st.pressed = next;
+                        st.dirty = true;
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let ptr =
+                    GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<OverlayInteractState>;
+                if let Some(rc) = ptr.as_ref()
+                    && let Ok(mut st) = rc.try_borrow_mut()
+                {
+                    let (x, y) = dip_coords(lparam, st.dpi);
+                    let released = hit_test_overlay(&st, x, y);
+                    let pressed = st.pressed.take();
+                    st.dirty = true;
+                    if let (Some(p), Some(r)) = (pressed, released)
+                        && p == r
+                    {
+                        let act = match r {
+                            OverlayButton::Stop => OverlayAction::StopAndFinalize,
+                            OverlayButton::Cancel => OverlayAction::Cancel,
+                        };
+                        let _ = st.actions.send(act);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_SETCURSOR => {
+                let ptr =
+                    GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<OverlayInteractState>;
+                let over_button = ptr
+                    .as_ref()
+                    .and_then(|rc| rc.try_borrow().ok())
+                    .is_some_and(|st| st.hovered.is_some());
+                if over_button {
+                    if let Ok(cursor) = LoadCursorW(None, IDC_HAND) {
+                        let _ = SetCursor(Some(cursor));
+                    }
+                    return LRESULT(1);
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_NCDESTROY => {
+                let ptr =
+                    GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<OverlayInteractState>;
+                if !ptr.is_null() {
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                    drop(Rc::from_raw(ptr));
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDNEXT, GetWindow, IsWindowVisible};
+    use crossbeam_channel::unbounded;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GW_HWNDNEXT, GetWindow, IsWindowVisible, SendMessageW,
+    };
 
     fn is_above(window: HWND, other: HWND) -> bool {
         let mut current = window;
@@ -642,12 +1029,66 @@ mod tests {
         false
     }
 
+    fn click_dip(hwnd: HWND, dpi: u32, x_dip: f32, y_dip: f32) {
+        let scale = dpi.max(96) as f32 / 96.0;
+        let x = (x_dip * scale).round() as i16 as u16 as usize;
+        let y = (y_dip * scale).round() as i16 as u16 as usize;
+        let lp = LPARAM(((y << 16) | x) as isize);
+        unsafe {
+            let _ = SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(lp));
+            let _ = SendMessageW(hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(lp));
+        }
+    }
+
+    #[test]
+    fn overlay_buttons_emit_stop_and_cancel_without_stealing_focus() {
+        let (stop_rect, cancel_rect) = overlay_button_rects(560.0, 74.0);
+        assert!(stop_rect.right < cancel_rect.left);
+        assert!(cancel_rect.right < 560.0);
+
+        let foreground = unsafe { GetForegroundWindow() };
+        let (tx, rx) = unbounded();
+        let mut overlay = OverlayWindow::create(tx).unwrap();
+        overlay.update(OverlayModel {
+            phase: OverlayPhase::Listening,
+            ..OverlayModel::default()
+        });
+
+        let act = unsafe { SendMessageW(overlay.hwnd, WM_MOUSEACTIVATE, Some(WPARAM(0)), Some(LPARAM(0))) };
+        assert_eq!(act.0, MA_NOACTIVATE as isize);
+
+        let (dpi, stop, cancel) = {
+            let st = overlay.interact.borrow();
+            assert!(st.buttons_visible);
+            (st.dpi, st.stop_rect, st.cancel_rect)
+        };
+
+        click_dip(
+            overlay.hwnd,
+            dpi,
+            (stop.left + stop.right) * 0.5,
+            (stop.top + stop.bottom) * 0.5,
+        );
+        assert_eq!(rx.try_recv().unwrap(), OverlayAction::StopAndFinalize);
+
+        click_dip(
+            overlay.hwnd,
+            dpi,
+            (cancel.left + cancel.right) * 0.5,
+            (cancel.top + cancel.bottom) * 0.5,
+        );
+        assert_eq!(rx.try_recv().unwrap(), OverlayAction::Cancel);
+        assert_eq!(unsafe { GetForegroundWindow() }, foreground);
+
+        overlay.hide();
+    }
+
     #[test]
     #[ignore = "requires an interactive Windows desktop"]
     fn visible_overlay_recovers_its_z_order_without_taking_focus() {
         let foreground = unsafe { GetForegroundWindow() };
-        let mut overlay = OverlayWindow::create().unwrap();
-        let mut cover = OverlayWindow::create().unwrap();
+        let mut overlay = OverlayWindow::create(unbounded().0).unwrap();
+        let mut cover = OverlayWindow::create(unbounded().0).unwrap();
         let model = OverlayModel {
             phase: OverlayPhase::Listening,
             ..OverlayModel::default()

@@ -31,7 +31,7 @@ Fork von [sefga/dictor-tinyasr](https://github.com/sefga/dictor-tinyasr) (`v0.3.
 
 ## Funktionen
 
-1. **Globales Sprachdiktat in jedes Fenster** — Modi **Hybrid**, **Push-to-Talk** und **Umschalten (Toggle / Hands-Free)**.
+1. **Globales Sprachdiktat in jedes Fenster** — Modi **Hybrid**, **Push-to-Talk** und **Umschalten (Toggle / Hands-Free)**, klickbare **Fertig (`■`) / Abbrechen (`✕`)**-Buttons im Overlay ohne Fokusverlust sowie **Maustasten-Hotkeys (`Mouse3` / `Mouse4` / `Mouse5`)**.
 2. **Zwischenablage & Live-Eingabe + `tinypar`** — sicheres Einfügen über die Zwischenablage mit Wiederherstellung oder inkrementelle **Live-Eingabe (`LiveTyper`)** direkt ins aktive Fenster (mit Schutz vor Fokuswechsel und gedrückten Zusatztasten) sowie automatische Zeichensetzung und Absatzumbrüche (`tinypar`).
 3. **Automatische Spracherkennung (`tinylid`)** — integriertes neuronales Modell zur Spracherkennung (~3,9 MB) mit Silero VAD und kalibrierten Konfidenzschwellen. Zeigt das aktive Sprachkürzel (`RU`, `EN`, `UK`, …) im schwebenden Overlay.
 4. **75 Sprachsprachen (38 Hugging-Face-Pakete)** — das Basispaket `en-ru-uk`, `Silero VAD`, `tinylid` und `tinypar` werden beim Build eingebettet. Die übrigen 37 Pakete lassen sich bei Bedarf mit Fortschrittsanzeige, Abbruch, gzip-Prüfung und gestreamtem Laden (`Models::load_file`) herunterladen.

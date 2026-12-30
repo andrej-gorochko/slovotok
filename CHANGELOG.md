@@ -1,5 +1,15 @@
 # История изменений (Changelog)
 
+## [1.2.0] - 2026-12-30
+
+### Добавлено
+- **Кликабельные кнопки управления на плавающем оверлее (`src/ui/windows/overlay.rs`, `src/ui/linux/overlay.rs`):** во время диктовки справа на оверлее отображаются кнопки **Завершить и вставить (`■`)** и **Отменить (`✕`)**. На Windows клики обрабатываются без перехвата фокуса (`WM_MOUSEACTIVATE -> MA_NOACTIVATE`, без `WS_EX_TRANSPARENT`), на Linux GTK4 — с `focus_on_click = false`.
+- **Кнопки мыши в качестве хоткея (`Mouse3` / `Mouse4` / `Mouse5`):**
+  - В `src/hotkey/binding.rs` добавлены `VK_MBUTTON`, `VK_XBUTTON1`, `VK_XBUTTON2` (при этом `VK_LBUTTON` и `VK_RBUTTON` запрещены для безопасности). Работают отдельно и с модификаторами во всех режимах (`Hybrid`, `Push-to-Talk`, `Toggle`) с подавлением штатных действий браузера (Назад/Вперёд/автоскролл).
+  - Windows (`src/hotkey/win32_hook.rs`): глобальный перехват `WH_MOUSE_LL`.
+  - Linux X11 (`src/hotkey/linux_hook.rs`, `x11rb` feature `xinput`): опрос кнопок через `XIQueryPointer` с fallback на `query_pointer`.
+- **Локализация и тесты:** добавлены подсказки кнопок оверлея на всех 7 языках и обновлена строка захвата хоткея; добавлены модульные тесты для кнопок мыши (binding, state machine, X11 XI2 bitmask) и реальный Win32-тест кликов по оверлею без потери фокуса.
+
 ## [1.1.1] - 2026-12-28
 
 ### Улучшено

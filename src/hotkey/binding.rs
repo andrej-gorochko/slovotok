@@ -2,6 +2,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::i18n::{UiLanguage, tr};
 
+pub const VK_LBUTTON: u32 = 0x01;
+pub const VK_RBUTTON: u32 = 0x02;
+pub const VK_MBUTTON: u32 = 0x04;
+pub const VK_XBUTTON1: u32 = 0x05;
+pub const VK_XBUTTON2: u32 = 0x06;
 pub const VK_BACK: u32 = 0x08;
 pub const VK_TAB: u32 = 0x09;
 pub const VK_RETURN: u32 = 0x0D;
@@ -175,10 +180,13 @@ impl HotkeyBinding {
     }
 
     pub fn is_valid(&self) -> bool {
-        if self
-            .key
-            .is_some_and(|vk| !(1..=254).contains(&vk) || vk == VK_ESCAPE || is_modifier_vk(vk))
-        {
+        if self.key.is_some_and(|vk| {
+            !(1..=254).contains(&vk)
+                || vk == VK_ESCAPE
+                || vk == VK_LBUTTON
+                || vk == VK_RBUTTON
+                || is_modifier_vk(vk)
+        }) {
             return false;
         }
         !self.modifiers.is_empty() || self.key.is_some()
@@ -215,8 +223,15 @@ pub fn is_modifier_vk(vk: u32) -> bool {
     ModifierKey::from_vk(vk).is_some()
 }
 
+pub fn is_mouse_button_vk(vk: u32) -> bool {
+    matches!(vk, VK_MBUTTON | VK_XBUTTON1 | VK_XBUTTON2)
+}
+
 pub fn vk_label(vk: u32) -> String {
     match vk {
+        VK_MBUTTON => "Mouse3".into(),
+        VK_XBUTTON1 => "Mouse4".into(),
+        VK_XBUTTON2 => "Mouse5".into(),
         VK_SPACE => "Space".into(),
         VK_CAPITAL => "CapsLock".into(),
         VK_TAB => "Tab".into(),
@@ -409,6 +424,39 @@ mod tests {
             key: Some(VK_ESCAPE),
         };
         assert!(!b.is_valid());
+    }
+
+    #[test]
+    fn mouse_buttons_validation_and_labels() {
+        for (vk, expected) in [
+            (VK_MBUTTON, "Mouse3"),
+            (VK_XBUTTON1, "Mouse4"),
+            (VK_XBUTTON2, "Mouse5"),
+        ] {
+            assert!(is_mouse_button_vk(vk));
+            let solo = HotkeyBinding {
+                modifiers: vec![],
+                key: Some(vk),
+            };
+            assert!(solo.is_valid());
+            assert_eq!(solo.display_label(), expected);
+
+            let combo = HotkeyBinding {
+                modifiers: vec![ModifierKey::Ctrl],
+                key: Some(vk),
+            };
+            assert!(combo.is_valid());
+            assert_eq!(combo.display_label(), format!("Ctrl + {expected}"));
+        }
+
+        for vk in [VK_LBUTTON, VK_RBUTTON] {
+            assert!(!is_mouse_button_vk(vk));
+            let b = HotkeyBinding {
+                modifiers: vec![],
+                key: Some(vk),
+            };
+            assert!(!b.is_valid());
+        }
     }
 
     #[test]

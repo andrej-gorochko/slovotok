@@ -38,7 +38,7 @@ use crate::storage::paths;
 use crate::storage::recordings::{self, Recording};
 use crate::ui::icon::IconState;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
-use crate::ui::SettingsTab;
+use crate::ui::{OverlayAction, SettingsTab};
 use crate::ui::{
     HOTKEY_CAPTURE_RX, ImportAction, ImportWindow, OverlayModel, OverlayPhase, OverlayWindow,
     SettingsAction, SettingsWindow, TrayAction, TrayController,
@@ -99,6 +99,8 @@ enum InternalEvent {
     Import(ImportAction),
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     Tray(TrayAction),
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    Overlay(OverlayAction),
     #[cfg(target_os = "linux")]
     ShowSettings,
     PasteFinished {
@@ -318,6 +320,8 @@ impl AppCoordinator {
                 InternalEvent::Import(action) => self.on_import_action(action),
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 InternalEvent::Tray(act) => self.on_tray_action(act),
+                #[cfg(any(target_os = "windows", target_os = "linux"))]
+                InternalEvent::Overlay(act) => self.on_overlay_action(act),
                 #[cfg(target_os = "linux")]
                 InternalEvent::ShowSettings => self.settings.show(&self.config),
                 InternalEvent::PasteFinished {
@@ -325,6 +329,20 @@ impl AppCoordinator {
                     outcome,
                 } => self.on_paste_finished(session_id, outcome),
             }
+        }
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    fn on_overlay_action(&mut self, act: OverlayAction) {
+        match act {
+            OverlayAction::StopAndFinalize if self.state == DictationState::Capturing => {
+                let target = current_target().or(self.capture_target);
+                let was_listening = self.overlay_model.phase == OverlayPhase::Listening;
+                self.stop_capture(target, false);
+                chime::play_stop(self.config.sound_cues && was_listening);
+            }
+            OverlayAction::Cancel => self.cancel_dictation(),
+            _ => {}
         }
     }
 
@@ -650,6 +668,7 @@ impl AppCoordinator {
         if matches!(self.state, DictationState::Idle | DictationState::Pasting) {
             return;
         }
+        PlatformKeyboardHook::abort_recording();
         self.live_typer = None;
         if let Some(flag) = self.active_cancel_flag.take() {
             flag.store(true, Ordering::Release);
@@ -1368,7 +1387,15 @@ mod win32_runner {
             &config.hotkey.display_label_for(config.ui_language),
         );
 
-        let mut overlay = OverlayWindow::create()?;
+        let (overlay_tx, overlay_rx) = unbounded::<crate::ui::OverlayAction>();
+        spawn_wake_bridge(
+            "overlay-bridge",
+            overlay_rx,
+            event_tx.clone(),
+            wake,
+            InternalEvent::Overlay,
+        )?;
+        let mut overlay = OverlayWindow::create(overlay_tx)?;
         overlay.set_ui_language(config.ui_language);
         let settings = SettingsWindow::create(
             config.clone(),
@@ -1717,7 +1744,15 @@ mod linux_runner {
             &config.hotkey.display_label_for(config.ui_language),
         );
 
-        let mut overlay = OverlayWindow::create()?;
+        let (overlay_tx, overlay_rx) = unbounded::<crate::ui::OverlayAction>();
+        spawn_wake_bridge(
+            "overlay-bridge",
+            overlay_rx,
+            event_tx.clone(),
+            wake,
+            InternalEvent::Overlay,
+        )?;
+        let mut overlay = OverlayWindow::create(overlay_tx)?;
         overlay.set_ui_language(config.ui_language);
 
         let settings = SettingsWindow::create(

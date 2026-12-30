@@ -2,13 +2,16 @@ use std::cell::{Cell, RefCell};
 use std::f64::consts::FRAC_PI_2;
 use std::rc::Rc;
 
+use crossbeam_channel::Sender;
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box as GtkBox, CssProvider, DrawingArea, Label, Orientation, Window, cairo, gdk, pango,
+    Align, Box as GtkBox, Button, CssProvider, DrawingArea, Label, Orientation, Window, cairo, gdk,
+    pango,
 };
 
 use crate::asr::catalog::lang_badge;
 use crate::i18n::{UiLanguage, tr};
+use crate::ui::linux::WakeHandle;
 use crate::ui::theme::OverlayWaveState;
 
 const OVERLAY_CSS: &str = r#"
@@ -46,7 +49,40 @@ window.slovotok-overlay {
     font-size: 11px;
     font-weight: 600;
 }
+.slovotok-overlay-btn-stop {
+    background-color: rgba(41, 199, 148, 0.24);
+    border: 1px solid rgba(77, 224, 176, 0.72);
+    color: rgba(230, 252, 242, 1.0);
+    border-radius: 8px;
+    min-width: 26px;
+    min-height: 26px;
+    padding: 0 4px;
+    font-size: 11px;
+}
+.slovotok-overlay-btn-stop:hover {
+    background-color: rgba(41, 199, 148, 0.42);
+}
+.slovotok-overlay-btn-cancel {
+    background-color: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: rgba(235, 240, 247, 0.92);
+    border-radius: 8px;
+    min-width: 26px;
+    min-height: 26px;
+    padding: 0 4px;
+    font-size: 12px;
+}
+.slovotok-overlay-btn-cancel:hover {
+    background-color: rgba(235, 87, 87, 0.34);
+    border-color: rgba(242, 115, 115, 0.72);
+}
 "#;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayAction {
+    StopAndFinalize,
+    Cancel,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OverlayPhase {
@@ -85,6 +121,8 @@ pub struct OverlayWindow {
     wave_area: DrawingArea,
     text_label: Label,
     badge_label: Label,
+    stop_btn: Button,
+    cancel_btn: Button,
     wave: Rc<RefCell<OverlayWaveState>>,
     is_error: Rc<Cell<bool>>,
     model: OverlayModel,
@@ -92,7 +130,7 @@ pub struct OverlayWindow {
 }
 
 impl OverlayWindow {
-    pub fn create() -> Result<Self, String> {
+    pub fn create(actions: Sender<OverlayAction>) -> Result<Self, String> {
         ensure_overlay_css();
 
         let window = Window::builder()
@@ -138,9 +176,42 @@ impl OverlayWindow {
         badge_label.set_valign(Align::Center);
         badge_label.add_css_class("slovotok-overlay-badge");
 
+        let s = tr(UiLanguage::Auto);
+        let stop_btn = Button::with_label("■");
+        stop_btn.set_valign(Align::Center);
+        stop_btn.set_focusable(false);
+        stop_btn.set_can_focus(false);
+        stop_btn.set_focus_on_click(false);
+        stop_btn.set_tooltip_text(Some(s.ov_btn_stop_tooltip));
+        stop_btn.add_css_class("slovotok-overlay-btn-stop");
+        {
+            let tx = actions.clone();
+            stop_btn.connect_clicked(move |_| {
+                let _ = tx.send(OverlayAction::StopAndFinalize);
+                WakeHandle.post();
+            });
+        }
+
+        let cancel_btn = Button::with_label("✕");
+        cancel_btn.set_valign(Align::Center);
+        cancel_btn.set_focusable(false);
+        cancel_btn.set_can_focus(false);
+        cancel_btn.set_focus_on_click(false);
+        cancel_btn.set_tooltip_text(Some(s.ov_btn_cancel_tooltip));
+        cancel_btn.add_css_class("slovotok-overlay-btn-cancel");
+        {
+            let tx = actions;
+            cancel_btn.connect_clicked(move |_| {
+                let _ = tx.send(OverlayAction::Cancel);
+                WakeHandle.post();
+            });
+        }
+
         pill.append(&wave_area);
         pill.append(&text_label);
         pill.append(&badge_label);
+        pill.append(&stop_btn);
+        pill.append(&cancel_btn);
 
         window.set_child(Some(&pill));
         window.set_visible(false);
@@ -151,6 +222,8 @@ impl OverlayWindow {
             wave_area,
             text_label,
             badge_label,
+            stop_btn,
+            cancel_btn,
             wave,
             is_error,
             model: OverlayModel::default(),
@@ -181,6 +254,9 @@ impl OverlayWindow {
 
     pub fn set_ui_language(&mut self, lang: UiLanguage) {
         self.ui_lang = lang;
+        let s = tr(lang);
+        self.stop_btn.set_tooltip_text(Some(s.ov_btn_stop_tooltip));
+        self.cancel_btn.set_tooltip_text(Some(s.ov_btn_cancel_tooltip));
         if self.model.phase != OverlayPhase::Hidden {
             self.render();
         }
@@ -191,6 +267,10 @@ impl OverlayWindow {
         let status_message = matches!(
             self.model.phase,
             OverlayPhase::Notice(_) | OverlayPhase::Error(_)
+        );
+        let show_controls = matches!(
+            self.model.phase,
+            OverlayPhase::Starting | OverlayPhase::Listening
         );
         let compact = !self.model.show_live_text && !status_message;
 
@@ -245,7 +325,15 @@ impl OverlayWindow {
             self.badge_label.set_text(&badge);
         }
 
-        self.window.set_default_size(if compact { 240 } else { 480 }, if compact { 48 } else { 64 });
+        self.stop_btn.set_visible(show_controls);
+        self.cancel_btn.set_visible(show_controls);
+
+        let (w, h) = if compact {
+            (if show_controls { 280 } else { 240 }, 48)
+        } else {
+            (if show_controls { 540 } else { 480 }, 64)
+        };
+        self.window.set_default_size(w, h);
         self.wave_area.queue_draw();
     }
 }

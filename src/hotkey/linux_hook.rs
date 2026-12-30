@@ -1,7 +1,31 @@
 use crate::hotkey::binding::{
-    VK_BACK, VK_CAPITAL, VK_ESCAPE, VK_F1, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_PAUSE,
-    VK_RCONTROL, VK_RETURN, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SPACE, VK_TAB,
+    VK_BACK, VK_CAPITAL, VK_ESCAPE, VK_F1, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MBUTTON,
+    VK_PAUSE, VK_RCONTROL, VK_RETURN, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SPACE, VK_TAB, VK_XBUTTON1,
+    VK_XBUTTON2,
 };
+
+#[cfg(any(target_os = "linux", test))]
+fn is_xi_button_down(buttons: &[u32], btn: usize) -> bool {
+    buttons
+        .get(btn / 32)
+        .is_some_and(|word| (word & (1_u32 << (btn % 32))) != 0)
+}
+
+/// Extracts supported mouse buttons (middle = 2, side back = 8, side forward = 9) from an XI2 button mask.
+#[cfg(any(target_os = "linux", test))]
+pub fn xi_buttons_to_vks(buttons: &[u32]) -> Vec<u32> {
+    let mut out = Vec::with_capacity(3);
+    if is_xi_button_down(buttons, 2) {
+        out.push(VK_MBUTTON);
+    }
+    if is_xi_button_down(buttons, 8) {
+        out.push(VK_XBUTTON1);
+    }
+    if is_xi_button_down(buttons, 9) {
+        out.push(VK_XBUTTON2);
+    }
+    out
+}
 
 /// Translates an X11 keysym (`XK_*`) into the canonical virtual-key code used by `HotkeyStateMachine`.
 #[cfg(any(target_os = "linux", test))]
@@ -41,10 +65,11 @@ mod imp {
 
     use crossbeam_channel::Sender;
     use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::ConnectionExt as _;
+    use x11rb::protocol::xinput;
+    use x11rb::protocol::xproto::{ConnectionExt as _, KeyButMask};
 
-    use super::x11_keysym_to_vk;
-    use crate::hotkey::binding::{HotkeyBinding, TriggerMode, VK_ESCAPE};
+    use super::{x11_keysym_to_vk, xi_buttons_to_vks};
+    use crate::hotkey::binding::{HotkeyBinding, TriggerMode, VK_ESCAPE, VK_MBUTTON};
     use crate::hotkey::state::{DictationPhase, HotkeyCommand, HotkeyStateMachine, KeyInputEvent};
     use crate::storage::logger::{LogLevel, log_event};
 
@@ -278,8 +303,46 @@ mod imp {
         active
     }
 
+    fn find_xi_master_pointer<C: Connection>(conn: &C) -> Option<u16> {
+        let ver = xinput::xi_query_version(conn, 2, 0).ok()?.reply().ok()?;
+        if ver.major_version < 2 {
+            return None;
+        }
+        let devs = xinput::xi_query_device(conn, xinput::Device::ALL_MASTER)
+            .ok()?
+            .reply()
+            .ok()?;
+        devs.infos
+            .into_iter()
+            .find(|info| info.enabled && info.type_ == xinput::DeviceType::MASTER_POINTER)
+            .map(|info| info.deviceid)
+    }
+
+    fn poll_mouse_vks<C: Connection + x11rb::protocol::xproto::ConnectionExt>(
+        conn: &C,
+        root: u32,
+        master_pointer_id: Option<u16>,
+        out: &mut BTreeSet<u32>,
+    ) {
+        if let Some(dev_id) = master_pointer_id
+            && let Ok(cookie) = xinput::xi_query_pointer(conn, root, dev_id)
+            && let Ok(reply) = cookie.reply()
+        {
+            for vk in xi_buttons_to_vks(&reply.buttons) {
+                out.insert(vk);
+            }
+            return;
+        }
+        if let Ok(cookie) = conn.query_pointer(root)
+            && let Ok(reply) = cookie.reply()
+            && reply.mask.contains(KeyButMask::BUTTON2)
+        {
+            out.insert(VK_MBUTTON);
+        }
+    }
+
     fn run_x11_poll_loop(stop: Arc<AtomicBool>) {
-        let (conn, _screen_num) = match x11rb::connect(None) {
+        let (conn, screen_num) = match x11rb::connect(None) {
             Ok(pair) => pair,
             Err(err) => {
                 log_event(
@@ -292,6 +355,9 @@ mod imp {
                 return;
             }
         };
+
+        let root = conn.setup().roots[screen_num].root;
+        let master_pointer_id = find_xi_master_pointer(&conn);
 
         let keycode_map = match build_keycode_map(&conn) {
             Ok(map) => map,
@@ -309,6 +375,7 @@ mod imp {
             Some(reply) => keymap_to_vks(&reply.keys, &keycode_map),
             None => BTreeSet::new(),
         };
+        poll_mouse_vks(&conn, root, master_pointer_id, &mut prev_vks);
 
         while !stop.load(Ordering::Acquire) {
             thread::sleep(POLL_INTERVAL);
@@ -338,7 +405,8 @@ mod imp {
                 }
             };
 
-            let curr_vks = keymap_to_vks(&reply.keys, &keycode_map);
+            let mut curr_vks = keymap_to_vks(&reply.keys, &keycode_map);
+            poll_mouse_vks(&conn, root, master_pointer_id, &mut curr_vks);
 
             if let Ok(mut guard) = HOOK_STATE.lock()
                 && let Some(shared) = guard.as_mut()
@@ -429,5 +497,19 @@ mod tests {
         assert_eq!(x11_keysym_to_vk(0xFFD5), Some(VK_F24));
         assert_eq!(x11_keysym_to_vk(0x0000), None);
         assert_eq!(x11_keysym_to_vk(0xFFD6), None);
+    }
+
+    #[test]
+    fn maps_xi2_mouse_buttons_ignoring_left_and_right() {
+        assert_eq!(xi_buttons_to_vks(&[0]), Vec::<u32>::new());
+        // Buttons 1 (left) and 3 (right) must never be mapped as hotkeys.
+        assert_eq!(xi_buttons_to_vks(&[(1 << 1) | (1 << 3)]), Vec::<u32>::new());
+        assert_eq!(xi_buttons_to_vks(&[1 << 2]), vec![VK_MBUTTON]);
+        assert_eq!(xi_buttons_to_vks(&[1 << 8]), vec![VK_XBUTTON1]);
+        assert_eq!(xi_buttons_to_vks(&[1 << 9]), vec![VK_XBUTTON2]);
+        assert_eq!(
+            xi_buttons_to_vks(&[(1 << 2) | (1 << 8) | (1 << 9)]),
+            vec![VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2]
+        );
     }
 }

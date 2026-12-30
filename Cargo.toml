@@ -1,6 +1,6 @@
 [package]
 name = "slovotok"
-version = "1.1.1"
+version = "1.2.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Словоток / Slovotok — offline voice dictation & audio transcription on Windows and Linux in Rust (tinyasr v10, 75 languages, tinylid, tinypar, 7 UI languages)"
@@ -73,7 +73,7 @@ dispatch2 = "0.3"
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk4 = { version = "0.11", features = ["v4_14"] }
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
-x11rb = "0.13"
+x11rb = { version = "0.13", features = ["xinput"] }
 
 [profile.release]
 opt-level = 3

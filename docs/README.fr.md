@@ -31,7 +31,7 @@ Fork de [sefga/dictor-tinyasr](https://github.com/sefga/dictor-tinyasr) (`v0.3.2
 
 ## Fonctionnalités
 
-1. **Dictée vocale globale dans n'importe quelle fenêtre** — modes **Hybride**, **Push-to-Talk (maintien)** et **Bascule (Toggle / mains libres)**.
+1. **Dictée vocale globale dans n'importe quelle fenêtre** — modes **Hybride**, **Push-to-Talk (maintien)** et **Bascule (Toggle / mains libres)**, boutons cliquables **Terminer (`■`) / Annuler (`✕`)** sur l'overlay sans perte de focus et **raccourcis souris (`Mouse3` / `Mouse4` / `Mouse5`)**.
 2. **Collage via presse-papiers et frappe en direct + `tinypar`** — collage sécurisé avec restauration automatique du presse-papiers ou **frappe incrémentale en direct (`LiveTyper`)** dans la fenêtre active (avec protection contre le changement de focus et les modificateurs maintenus), plus ponctuation et paragraphes automatiques (`tinypar`).
 3. **Détection automatique de la langue parlée (`tinylid`)** — modèle neuronal intégré (~3,9 Mo) couplé à Silero VAD et à des seuils de confiance calibrés. Affiche le badge de langue actif (`RU`, `EN`, `UK`, …) dans la capsule flottante.
 4. **75 langues de parole (38 packs Hugging Face)** — le pack de base `en-ru-uk`, `Silero VAD`, `tinylid` et `tinypar` sont intégrés à la compilation. Les 37 autres packs se téléchargent à la demande avec progression, annulation, vérification gzip et chargement en flux `Models::load_file`.

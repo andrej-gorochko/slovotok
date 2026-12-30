@@ -11,7 +11,7 @@ pub mod windows;
 #[cfg(target_os = "linux")]
 pub use linux::import::{ImportAction, ImportWindow};
 #[cfg(target_os = "linux")]
-pub use linux::overlay::{OverlayModel, OverlayPhase, OverlayWindow};
+pub use linux::overlay::{OverlayAction, OverlayModel, OverlayPhase, OverlayWindow};
 #[cfg(target_os = "linux")]
 pub use linux::settings::{HOTKEY_CAPTURE_RX, SettingsAction, SettingsTab, SettingsWindow};
 #[cfg(target_os = "linux")]
@@ -29,7 +29,7 @@ pub use macos::tray::{TrayAction, TrayController};
 #[cfg(target_os = "windows")]
 pub use windows::import::{ImportAction, ImportWindow};
 #[cfg(target_os = "windows")]
-pub use windows::overlay::{OverlayModel, OverlayPhase, OverlayWindow};
+pub use windows::overlay::{OverlayAction, OverlayModel, OverlayPhase, OverlayWindow};
 #[cfg(target_os = "windows")]
 pub use windows::settings::{HOTKEY_CAPTURE_RX, SettingsAction, SettingsTab, SettingsWindow};
 #[cfg(target_os = "windows")]

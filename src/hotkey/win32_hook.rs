@@ -10,11 +10,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, SetWindowsHookExW, UnhookWindowsHookEx,
-    WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSLLHOOKSTRUCT, SetWindowsHookExW,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 
-use crate::hotkey::binding::{HotkeyBinding, TriggerMode};
+use crate::hotkey::binding::{
+    HotkeyBinding, TriggerMode, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+};
 use crate::hotkey::state::{DictationPhase, HotkeyCommand, HotkeyStateMachine, KeyInputEvent};
 
 static HOOK_STATE: Mutex<Option<HookShared>> = Mutex::new(None);
@@ -26,9 +29,10 @@ struct HookShared {
     capture_tx: Option<Sender<(u32, bool)>>,
 }
 
-/// Запускает глобальный низкоуровневый перехватчик клавиш в текущем Win32-потоке с message loop.
+/// Запускает глобальные низкоуровневые перехватчики клавиш и кнопок мыши в текущем Win32-потоке.
 pub struct Win32KeyboardHook {
     hhook: HHOOK,
+    hhook_mouse: HHOOK,
     _stop_flag: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -60,6 +64,18 @@ impl Win32KeyboardHook {
         }
         .map_err(|e| format!("Не удалось установить WH_KEYBOARD_LL: {e}"))?;
 
+        let hhook_mouse = match unsafe {
+            SetWindowsHookExW(WH_MOUSE_LL, Some(ll_mouse_proc), Some(module.into()), 0)
+        } {
+            Ok(h) => h,
+            Err(e) => {
+                unsafe {
+                    let _ = UnhookWindowsHookEx(hhook);
+                }
+                return Err(format!("Не удалось установить WH_MOUSE_LL: {e}"));
+            }
+        };
+
         let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_clone = stop_flag.clone();
         // Периодический тик для перевода HoldPending -> PushToTalk ровно на пороге 300 мс.
@@ -83,6 +99,7 @@ impl Win32KeyboardHook {
 
         Ok(Self {
             hhook,
+            hhook_mouse,
             _stop_flag: stop_flag,
         })
     }
@@ -160,6 +177,7 @@ impl Drop for Win32KeyboardHook {
         self._stop_flag
             .store(true, std::sync::atomic::Ordering::Relaxed);
         unsafe {
+            let _ = UnhookWindowsHookEx(self.hhook_mouse);
             let _ = UnhookWindowsHookEx(self.hhook);
         }
         if let Ok(mut guard) = HOOK_STATE.lock() {
@@ -242,6 +260,71 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
             if suppress {
                 return LRESULT(1);
             }
+        }
+    }
+
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+const LLMHF_INJECTED: u32 = 0x0000_0001;
+
+unsafe extern "system" fn ll_mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let msg = wparam.0 as u32;
+    if code < 0
+        || !matches!(
+            msg,
+            WM_MBUTTONDOWN | WM_MBUTTONUP | WM_XBUTTONDOWN | WM_XBUTTONUP
+        )
+    {
+        return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+    }
+
+    let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+    let mapped = match msg {
+        WM_MBUTTONDOWN => Some((VK_MBUTTON, true)),
+        WM_MBUTTONUP => Some((VK_MBUTTON, false)),
+        WM_XBUTTONDOWN | WM_XBUTTONUP => {
+            let xb = (info.mouseData >> 16) & 0xFFFF;
+            let is_down = msg == WM_XBUTTONDOWN;
+            match xb {
+                1 => Some((VK_XBUTTON1, is_down)),
+                2 => Some((VK_XBUTTON2, is_down)),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+
+    if let Some((vk, is_down)) = mapped {
+        let is_injected = (info.flags & LLMHF_INJECTED) != 0;
+        let (suppress, mask_win) = {
+            let mut guard = HOOK_STATE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(shared) = guard.as_mut() {
+                let outcome = shared.sm.handle(KeyInputEvent {
+                    vk,
+                    is_down,
+                    is_injected,
+                    now_ms: shared.t0.elapsed().as_millis() as u64,
+                });
+                if let Some(cap_tx) = &shared.capture_tx
+                    && !is_injected
+                {
+                    let _ = cap_tx.send((vk, is_down));
+                }
+                if let Some(cmd) = outcome.command {
+                    let _ = shared.tx.send(cmd);
+                }
+                (outcome.suppress_key, outcome.mask_win_start_menu)
+            } else {
+                (false, false)
+            }
+        };
+
+        if mask_win {
+            inject_start_menu_mask();
+        }
+        if suppress {
+            return LRESULT(1);
         }
     }
 

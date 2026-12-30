@@ -516,4 +516,52 @@ mod tests {
         assert!(sp.suppress_key);
         assert_eq!(sp.command, Some(HotkeyCommand::StartRecording));
     }
+
+    #[test]
+    fn mouse_button_works_in_ptt_toggle_and_hybrid_with_suppression() {
+        use crate::hotkey::binding::VK_XBUTTON1;
+
+        let mouse_binding = HotkeyBinding {
+            modifiers: vec![],
+            key: Some(VK_XBUTTON1),
+        };
+
+        // Push-to-Talk: press starts, release stops; both suppressed.
+        let mut ptt = HotkeyStateMachine::new(mouse_binding.clone(), TriggerMode::PushToTalk, 300);
+        let d = ptt.handle(key(VK_XBUTTON1, true, 100));
+        assert!(d.suppress_key);
+        assert_eq!(d.command, Some(HotkeyCommand::StartRecording));
+        let u = ptt.handle(key(VK_XBUTTON1, false, 450));
+        assert!(u.suppress_key);
+        assert_eq!(u.command, Some(HotkeyCommand::StopAndFinalize));
+
+        // Toggle: first press starts, release passes suppressed, second press stops.
+        let mut tog = HotkeyStateMachine::new(mouse_binding.clone(), TriggerMode::Toggle, 300);
+        let d1 = tog.handle(key(VK_XBUTTON1, true, 100));
+        assert!(d1.suppress_key);
+        assert_eq!(d1.command, Some(HotkeyCommand::StartRecording));
+        let u1 = tog.handle(key(VK_XBUTTON1, false, 160));
+        assert!(u1.suppress_key);
+        assert_eq!(u1.command, None);
+        let d2 = tog.handle(key(VK_XBUTTON1, true, 800));
+        assert!(d2.suppress_key);
+        assert_eq!(d2.command, Some(HotkeyCommand::StopAndFinalize));
+
+        // Hybrid: short click enters hands-free, second click stops.
+        let mut hyb = HotkeyStateMachine::new(mouse_binding, TriggerMode::Hybrid, 300);
+        assert_eq!(
+            hyb.handle(key(VK_XBUTTON1, true, 100)).command,
+            Some(HotkeyCommand::StartRecording)
+        );
+        assert_eq!(hyb.handle(key(VK_XBUTTON1, false, 180)).command, None);
+        assert_eq!(
+            hyb.phase(),
+            DictationPhase::RecordingHandsFree {
+                waiting_all_released: false
+            }
+        );
+        let stop = hyb.handle(key(VK_XBUTTON1, true, 700));
+        assert!(stop.suppress_key);
+        assert_eq!(stop.command, Some(HotkeyCommand::StopAndFinalize));
+    }
 }
